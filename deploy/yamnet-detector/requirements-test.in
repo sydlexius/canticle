@@ -11,4 +11,4 @@
 # httpx.ASGITransport directly. Named here because pip cannot install an optional
 # transitive dependency of an already-installed package on its own.
 pytest==9.2.0
-httpx==0.28.1
+httpx==0.29.0
