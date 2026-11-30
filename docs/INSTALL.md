@@ -137,9 +137,9 @@ The `aligner-gpu` compose profile (the `-cuda` image) needs:
   are NOT supported: the CUDA image's torch is a CUDA 13.2 build (cu132),
   which ships sm_75, sm_80, sm_86, sm_90, sm_100 and sm_120 (CUDA 13 dropped
   the older architectures). Its ctranslate2 (a CUDA 12.8 build, with its own
-  CUDA 12 cuBLAS in the image) ships SASS for sm_53 to sm_86 plus PTX for
-  8.6, so on Hopper and Blackwell the transcript pass runs through PTX JIT
-  (expected to work on the driver below, not tested here).
+  CUDA 12 cuBLAS in the image) ships SASS for sm_53 to sm_86, sm_100 and
+  sm_120 plus PTX for 8.6, so on Hopper (sm_90) the transcript pass runs
+  through PTX JIT (expected to work on the driver below, not tested here).
 - The NVIDIA driver on the host: 595.45.04 or newer (the CUDA 13.2 driver,
   per NVIDIA's CUDA 13.2 release notes; see `deploy/aligner/README.md`
   "GPU support" for the citation and the 580 minor-version-compatibility
