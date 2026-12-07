@@ -233,6 +233,16 @@ RUN python smoke_decode.py
 ENV HF_HOME=/data/hf-cache \
     TORCH_HOME=/data/torch-cache
 
+# transformers >= 5.25 kernelizes every model in from_pretrained() unless this
+# is false: layers with a registered Hub kernel get their forward() swapped for
+# compiled code fetched from kernels-community/* on the Hub at load time. That
+# code sits outside the hash-pinned locks and --require-hashes, so turn it off.
+# No behavior change today: wav2vec2's kernel-capable layers are its
+# activations (GeLU by default, per each Hub model's config), whose Hub kernels
+# are all cuda/rocm/xpu-only, and _aligner_models.py loads on CPU before
+# .to(device). Delete this line to opt in to Hub kernels deliberately.
+ENV USE_HUB_KERNELS=NO
+
 # Drop privileges (matches the unprivileged posture of the rest of the stack).
 RUN useradd -u 1000 -m appuser \
     && mkdir -p /data/hf-cache /data/torch-cache \
