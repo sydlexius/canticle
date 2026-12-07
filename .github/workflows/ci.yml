@@ -547,7 +547,7 @@ jobs:
                 ;;
               *"review-by:"*)
                 review_by=$(echo "$trimmed" | sed 's/.*review-by:[[:space:]]*//; s/"//g')
-                if ! echo "$review_by" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+                if ! grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' <<<"$review_by"; then
                   echo "::error::Invalid review-by format for $(escape_gha "$vuln"): $(escape_gha "$review_by") (expected YYYY-MM-DD)"
                   errors=$((errors + 1))
                 elif ! date -ud "$review_by" +%s >/dev/null 2>&1; then

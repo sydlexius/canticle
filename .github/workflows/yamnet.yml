@@ -168,7 +168,7 @@ jobs:
           #     does not touch), so the pinned value itself is what is asserted.
           env_lines=$(docker image inspect canticle-yamnet:smoke \
             --format '{{range .Config.Env}}{{println .}}{{end}}')
-          echo "$env_lines" | grep -qx 'TF_CPP_MIN_LOG_LEVEL=2' || {
+          grep -qx 'TF_CPP_MIN_LOG_LEVEL=2' <<<"$env_lines" || {
             echo "expected exactly TF_CPP_MIN_LOG_LEVEL=2 in the image env" >&2
             exit 1
           }
@@ -177,14 +177,14 @@ jobs:
           #     check only means something if the runner CAN emit it, so a
           #     control container at level 0 must show it; otherwise fail loudly
           #     rather than pass vacuously.
-          if docker logs yamnet-smoke 2>&1 | grep -q cpu_feature_guard; then
+          if grep -q cpu_feature_guard < <(docker logs yamnet-smoke 2>&1); then
             echo "cpu_feature_guard notice present at the default log level" >&2
             exit 1
           fi
           docker run -d --name yamnet-smoke-control -e TF_CPP_MIN_LOG_LEVEL=0 canticle-yamnet:smoke
           seen=false
           for _ in $(seq 1 30); do
-            if docker logs yamnet-smoke-control 2>&1 | grep -q cpu_feature_guard; then
+            if grep -q cpu_feature_guard < <(docker logs yamnet-smoke-control 2>&1); then
               seen=true
               break
             fi
