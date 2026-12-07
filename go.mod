@@ -12,7 +12,7 @@ require (
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/rjeczalik/notify v0.9.3
 	github.com/sydlexius/audioduration v0.9.1
-	github.com/ulikunitz/xz v0.5.17
+	github.com/ulikunitz/xz v0.5.18
 	github.com/valyala/fastjson v1.6.10
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
