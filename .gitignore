@@ -77,3 +77,11 @@ smoke-fixtures.local.toml
 
 # Python bytecode from running the yamnet sidecar's tests locally
 __pycache__/
+
+# Gortex code-intelligence output (machine-local; `gortex init` regenerates it)
+.agents/skills/gortex-*/
+.github/skills/gortex-*/
+.opencode/skills/gortex-*/
+/opencode.json
+/.vscode/mcp.json
+/AGENTS.md
