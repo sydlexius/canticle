@@ -33,7 +33,7 @@ jobs:
           # then require a non-empty, purely-numeric value before comparing.
           bytes=$(gh api "repos/$GH_REPO/actions/cache/usage" \
             --jq '.active_caches_size_in_bytes // empty' 2>/dev/null || true)
-          if [ -z "${bytes:-}" ] || ! printf '%s' "$bytes" | grep -Eq '^[0-9]+$'; then
+          if [ -z "${bytes:-}" ] || ! grep -Eq '^[0-9]+$' <<<"$bytes"; then
             echo "::notice::Could not read a numeric cache usage value (got '${bytes:-}'); skipping guardrail check."
             exit 0
           fi

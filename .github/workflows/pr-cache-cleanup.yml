@@ -36,7 +36,7 @@ jobs:
           # Validate the PR number is a non-empty, purely-numeric value before we
           # build a ref from it; fail safe (clean exit, no deletion) otherwise so
           # a malformed value can never widen the deletion scope.
-          if [ -z "${PR_NUMBER:-}" ] || ! printf '%s' "$PR_NUMBER" | grep -Eq '^[0-9]+$'; then
+          if [ -z "${PR_NUMBER:-}" ] || ! grep -Eq '^[0-9]+$' <<<"$PR_NUMBER"; then
             echo "PR number is empty or non-numeric ('${PR_NUMBER:-}'); nothing to delete."
             exit 0
           fi
