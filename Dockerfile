@@ -110,7 +110,16 @@ LABEL org.opencontainers.image.source="https://github.com/sydlexius/canticle" \
 # ffmpeg, so `apk upgrade` alone leaves an older build in place while the base
 # digest predates the fix, and a cached apk layer keeps it even after the index
 # ships 2.13.9-r5. Raise/drop when the base index ships it by default.
-RUN apk add --no-cache bash ca-certificates "ffmpeg>=8.1.2-r0" "mbedtls3>=3.6.7-r0" "libssh>=0.12.2-r0" "openssl>=3.5.9-r1" "libxml2>=2.13.9-r5" "expat>=2.11.0-r0" "util-linux>=2.42.3-r0" "libpng>=1.6.59-r0" "zlib>=1.4-r0" "musl>=1.2.6-r3" su-exec tzdata && \
+# ffmpeg floor raised to 8.1.4-r0, openssl to 3.5.10-r0 and busybox pinned at
+# 1.37.0-r32 for the 2026-12 batch: 30 HIGH in ffmpeg 8.1.3-r0, 5 HIGH in openssl
+# 3.5.9-r1 (libcrypto3/libssl3) and 1 HIGH in busybox 1.37.0-r31 (busybox,
+# busybox-binsh, ssl_client), all clear at these versions per the Alpine 3.24
+# index (a fresh build with the current grype DB scans clean). The floors exist to
+# cache-bust the GHA BuildKit apk layer, which otherwise kept 8.1.3-r0/3.5.9-r1/
+# 1.37.0-r31. busybox ships in the base image; pinned on `busybox` (the ORIGIN
+# package). Supersede the earlier ffmpeg/openssl floors described above.
+# Raise/drop when the base digest ships them by default.
+RUN apk add --no-cache bash ca-certificates "ffmpeg>=8.1.4-r0" "mbedtls3>=3.6.7-r0" "libssh>=0.12.2-r0" "openssl>=3.5.10-r0" "libxml2>=2.13.9-r5" "expat>=2.11.0-r0" "util-linux>=2.42.3-r0" "libpng>=1.6.59-r0" "zlib>=1.4-r0" "musl>=1.2.6-r3" "busybox>=1.37.0-r32" su-exec tzdata && \
     apk upgrade --no-cache && \
     { grep -q "^mxlrcgo:" /etc/group || addgroup mxlrcgo; } && \
     { id -u mxlrcgo >/dev/null 2>&1 || adduser -u 99 -G mxlrcgo -s /bin/bash -D mxlrcgo; } && \
