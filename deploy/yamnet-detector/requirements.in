@@ -1,7 +1,7 @@
 fastapi==0.165.0
 uvicorn[standard]==0.55.0
 python-multipart==0.0.34
-tensorflow-cpu==2.21.0
+tensorflow-cpu==2.22.0
 soundfile==0.14.0
 numpy==2.5.5
 # tensorflow-hub is deliberately absent (#491). It only resolved a URL to a local

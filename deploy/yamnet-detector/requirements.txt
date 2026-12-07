@@ -1045,15 +1045,17 @@ starlette==1.7.0 \
     --hash=sha256:67f8e99895493dd2911a03f11314af6ceebeae4e704bb9f43dfc6a9db151c93e \
     --hash=sha256:c79f74ea63cff761804fbbfb182f1e0b440c2d07b164d24700c5a1bab5d6ff5d
     # via fastapi
-tensorflow-cpu==2.21.0 \
-    --hash=sha256:05af7c26d35f4de910b5598c7b507e3981831a7b0f47fed9a405d995d51d7793 \
-    --hash=sha256:13ed4af80e5c5ddd6849323abecb4804eb2770f7570b57fe20208ad1e58c5d12 \
-    --hash=sha256:2b847d217b02ee7731ed91431daf3250daa0196c3c94614d23be27232e6e5b6c \
-    --hash=sha256:6fc992a9c8700e18c178b0525f4e7697e58fce88df0dcb95db4dd3c7ad5f4651 \
-    --hash=sha256:b1f474fb27ff458d2a349f70bb3314d5bee3daddd9e8d8d8a6edd1cd680c90fe \
-    --hash=sha256:d143e92f5c0661cdfa26eaca8f73cd2efd0ec53a68af8dec82f584ba8eb14b83 \
-    --hash=sha256:dcc8afd32930e42d5296b6ee19078b773706830af4ea97fbe503b9f5e0f820cb \
-    --hash=sha256:efedd440b039df65171e85be61eea83b040025a7afc30d642763a7b902c23387
+tensorflow-cpu==2.22.0 \
+    --hash=sha256:1fa3eda1e8c89f3518d34149ebd49d9df19b753de8a57f7e2e51050d4477cb34 \
+    --hash=sha256:31f21140a293c9425b624ed59b472741e61d8db4bccd6b824bea0ada219c0ff8 \
+    --hash=sha256:364fb2fb3b2273f9489685ecc43372068f388339fbbe15a6637f78e60b253334 \
+    --hash=sha256:399a5ba627d92e91a1e7b096e49a81e74e3e361fddaec57c7dd0babd892ae646 \
+    --hash=sha256:654dc27809ec0c2e40c3e932919b273ca81e4f764e298e75ccdf7d391df2b67b \
+    --hash=sha256:659aa989fd86c90ce295dcfea3900dd1387f869eaa0f455ba8d228c46257f7c4 \
+    --hash=sha256:80b00e70a05bb9f587fbaa7d874686e139f30f02373ed49e9de603e5c9ea894b \
+    --hash=sha256:8650f30f7d78344c8d0169dd3f3e27dc918970c27f74fe6b73c71dd54fe3d73e \
+    --hash=sha256:a6c7998715fb2a6d8f08a5636f929610a62d48a192428605736a2638d06d228d \
+    --hash=sha256:b67a2bbb5ec94b86bbcef00ceffee0bf591423351748a925980a8b519cd0b4f8
     # via -r requirements.in
 termcolor==3.3.0 \
     --hash=sha256:348871ca648ec6a9a983a13ab626c0acce02f515b9e1983332b17af7979521c5 \
@@ -1435,6 +1437,4 @@ wrapt==2.4.1 \
 setuptools==84.2.1 \
     --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
     --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
-    # via
-    #   -r requirements.in
-    #   tensorflow-cpu
+    # via -r requirements.in
