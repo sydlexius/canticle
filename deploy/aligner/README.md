@@ -220,11 +220,11 @@ Why cu132, and two cuBLAS majors: torch 2.15.0 (taken for its
 `torch.load` security fixes, see `requirements.in`) publishes no CUDA 12
 wheel; its cp314 CUDA builds are cu132 and newer, and the lock names the cu132
 index explicitly so a later torch bump cannot silently move the CUDA line (and
-the host driver floor below). ctranslate2 4.9.1 (faster-whisper's engine)
+the host driver floor below). ctranslate2 4.9.2 (faster-whisper's engine)
 is still a CUDA 12 build: it dlopens `libcublas.so.12`
 and, with a static CUDA runtime, needs **no cuDNN at all**. So the CUDA input
 file `requirements-cuda.in` adds `nvidia-cublas-cu12` (12.8.4.1, the cuBLAS
-ctranslate2's 4.8.4 through 4.9.1 wheels are built against) for ctranslate2 alone. The two
+ctranslate2's 4.8.4 through 4.9.2 wheels are built against) for ctranslate2 alone. The two
 coexist by design: different sonames (`libcublas.so.13` in
 `site-packages/nvidia/cu13/lib`, `libcublas.so.12` in
 `site-packages/nvidia/cublas/lib`). torch finds its own through the DT_RPATH
@@ -258,7 +258,7 @@ NVIDIA's minor-version compatibility lets CUDA 13.x applications start on
 580+ drivers, but without features that need the newer driver (PTX JIT of
 13.2-built kernels among them); that configuration is untested here, so treat
 595.45.04 as the floor. (cuBLAS 13.4.1.3 is CUDA 13.2 Update 2's own
-cuBLAS; only nvJitLink, 13.4.92, comes from a later 13.x toolkit, which
+cuBLAS; only nvJitLink, 13.5.79, comes from a later 13.x toolkit, which
 cuda-toolkit 13.2.2's `>=13.2.86,<14` allows and which runs on an R595
 driver under that same minor-version compatibility.) The same driver runs
 ctranslate2's CUDA 12 cuBLAS (drivers are backward compatible). Also needed: the NVIDIA Container Toolkit
@@ -289,7 +289,7 @@ every `/align` returned 500 on amd64 (arm64's build of the library was
 unaffected).
 
 Dropping whisperx (#1016) lets faster-whisper resolve its own ctranslate2
-unconstrained by whisperx's `<4.5.0` pin; it resolves 4.9.1, whose bundled
+unconstrained by whisperx's `<4.5.0` pin; it resolves 4.9.2, whose bundled
 library already ships with the executable-stack flag clear on **both**
 arches -- verified at build time (see the Dockerfile's `patchelf
 --print-execstack` before/after log): `execstack: -` before the patch runs,
@@ -446,7 +446,7 @@ for arch in amd64 arm64; do
       --index-strategy unsafe-best-match --no-header --no-emit-index-url \
       --only-binary :all: --no-binary demucs \
       --no-binary antlr4-python3-runtime \
-      --exclude-newer 2026-12-04T03:00:00Z \
+      --exclude-newer 2026-12-10T19:00:00Z \
       requirements.in -o requirements-linux-$arch.txt"
 done
 
@@ -459,7 +459,7 @@ docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
     --index-strategy unsafe-best-match --no-header --no-emit-index-url \
     --only-binary :all: --no-binary demucs \
     --no-binary antlr4-python3-runtime \
-    --exclude-newer 2026-12-04T03:00:00Z \
+    --exclude-newer 2026-12-10T19:00:00Z \
     requirements-cuda.in -o requirements-linux-amd64-cuda.txt'
 ```
 
@@ -485,7 +485,7 @@ changing either file (same `--exclude-newer` reproducibility note applies):
 cd deploy/aligner && docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
   bash -c 'pip install -q uv==0.9.7 && uv pip compile --generate-hashes \
     --python-version 3.14 --no-header --no-emit-index-url \
-    --exclude-newer 2026-12-04T03:00:00Z \
+    --exclude-newer 2026-12-10T19:00:00Z \
     requirements-test.in -o requirements-test.txt'
 ```
 
