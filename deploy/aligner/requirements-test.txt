@@ -43,9 +43,9 @@ certifi==2026.11.20 \
     # via
     #   httpcore
     #   httpx
-fastapi==0.165.1 \
-    --hash=sha256:67064692e45839910709f7d39e1ebaafcc7af022e3b2e1d3a80eea6baceb3c8b \
-    --hash=sha256:d8c10e536963d61a40379cc9e7e3dc677b4be27061aa4c8b5332dea7ec30c4a8
+fastapi==0.167.0 \
+    --hash=sha256:22199e232db1f211319e78da9a3eaea1ed18e1060d9c712d194f430a86cf68da \
+    --hash=sha256:824ab1a0aaed21e2bfea98c9e4b77e673d5d75a26e7e2d61c599319b822cd432
     # via
     #   -c requirements.in
     #   -r requirements-test.in
