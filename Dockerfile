@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 
 WORKDIR /src
 
@@ -119,7 +119,14 @@ LABEL org.opencontainers.image.source="https://github.com/sydlexius/canticle" \
 # 1.37.0-r31. busybox ships in the base image; pinned on `busybox` (the ORIGIN
 # package). Supersede the earlier ffmpeg/openssl floors described above.
 # Raise/drop when the base digest ships them by default.
-RUN apk add --no-cache bash ca-certificates "ffmpeg>=8.1.4-r0" "mbedtls3>=3.6.7-r0" "libssh>=0.12.2-r0" "openssl>=3.5.10-r0" "libxml2>=2.13.9-r5" "expat>=2.11.0-r0" "util-linux>=2.42.3-r0" "libpng>=1.6.59-r0" "zlib>=1.4-r0" "musl>=1.2.6-r3" "busybox>=1.37.0-r32" su-exec tzdata && \
+# dbus-libs floor pinned to remediate CVE-2026-143951 (HIGH, CVSS 8.8) and
+# CVE-2026-143952 (MEDIUM), present in 1.16.4-r1 and cleared by 1.16.6-r0, which
+# the Alpine 3.25 index now ships. Arrives TRANSITIVELY (ffmpeg -> ffmpeg-libavdevice
+# -> libpulse -> dbus-libs). A fresh build already resolves 1.16.6-r0; the floor
+# cache-busts the GHA BuildKit apk layer that kept 1.16.4-r1. Pinned on `dbus-libs`,
+# NOT the origin package `dbus`, which would add the dbus daemon to the image.
+# Raise/drop when the base index ships it by default.
+RUN apk add --no-cache bash ca-certificates "ffmpeg>=8.1.4-r0" "mbedtls3>=3.6.7-r0" "libssh>=0.12.2-r0" "openssl>=3.5.10-r0" "libxml2>=2.13.9-r5" "expat>=2.11.0-r0" "util-linux>=2.42.3-r0" "libpng>=1.6.59-r0" "zlib>=1.4-r0" "musl>=1.2.6-r3" "busybox>=1.37.0-r32" "dbus-libs>=1.16.6-r0" su-exec tzdata && \
     apk upgrade --no-cache && \
     { grep -q "^mxlrcgo:" /etc/group || addgroup mxlrcgo; } && \
     { id -u mxlrcgo >/dev/null 2>&1 || adduser -u 99 -G mxlrcgo -s /bin/bash -D mxlrcgo; } && \
