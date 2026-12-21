@@ -13,8 +13,9 @@
 #    the lock bot App (LOCK_BOT_LOGIN). They then parse update-type from the
 #    verified dependabot[bot] commits and take the highest semver severity
 #    (major > minor > patch). That works both before and after the bot commit
-#    and fails closed if any commit is unverified or unauthorized, or if no
-#    verified Dependabot commit with a semver update type exists.
+#    and fails closed if any commit is unverified or unauthorized, if the
+#    commit listing reaches the 250-commit API cap, or if no verified Dependabot
+#    commit with a semver update type exists.
 #
 # 2. Freshness gate: the PR head's sidecar locks must reproduce from their .in
 #    sources at the cutoff recorded in each lock's own `# Generated:` header.
@@ -132,6 +133,12 @@ jobs:
             --jq '.[] | [.sha, (.author.login // "-"), (.commit.verification.verified | tostring)] | @tsv')"
           if [ -z "$commits" ]; then
             echo "::error::PR $PR_NUMBER lists no commits; refusing to classify it"
+            exit 1
+          fi
+          # The PR commits endpoint returns at most 250 commits even with
+          # pagination; a listing at the cap may omit an unchecked commit.
+          if [ "$(wc -l <<< "$commits")" -ge 250 ]; then
+            echo "::error::PR $PR_NUMBER commit listing may be truncated at the 250-commit API cap; refusing to classify it"
             exit 1
           fi
           dependabot_commits=0
