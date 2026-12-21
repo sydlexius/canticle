@@ -413,105 +413,103 @@ portable file.
 
 The CUDA lock, `requirements-linux-amd64-cuda.txt` (#1013), is a third file
 of the same recipe with `--python-platform x86_64-manylinux_2_28` and
-`--extra-index-url https://download.pytorch.org/whl/cu132` (the exact command is
-in its header), resolved from `requirements-cuda.in` (`-r requirements.in`
-plus the CUDA-only `nvidia-cublas-cu12` pin for ctranslate2) instead of
-`requirements.in`. It is regenerated together with the two above (the loop below has a separate CUDA step); it differs from
-`requirements-linux-amd64.txt` only by torch's `+cu132` tag and the added
-`nvidia-*`, `cuda-*` and `triton` pins. `scripts/check-aligner-locks-fresh.sh`
-re-resolves it and ci.yml's package-set step checks the non-CUDA pins against
-the CPU amd64 lock and `requirements-cuda.in`'s own pins against this lock, so
-it cannot drift.
+`--extra-index-url https://download.pytorch.org/whl/cu132`, resolved from
+`requirements-cuda.in` (`-r requirements.in` plus the CUDA-only
+`nvidia-cublas-cu12` pin for ctranslate2) instead of `requirements.in`. It is
+regenerated together with the other locks by the shared script; it differs
+from `requirements-linux-amd64.txt` only by torch's `+cu132` tag and the added
+`nvidia-*`, `cuda-*` and `triton` pins.
+`scripts/check-aligner-locks-fresh.sh` re-resolves all four, and ci.yml's
+package-set step checks the non-CUDA pins against the CPU amd64 lock and
+`requirements-cuda.in`'s own pins against this lock, so it cannot drift.
 
-To regenerate ALL THREE per-arch lock files after editing `requirements.in` or `requirements-cuda.in` (never edit
-`requirements-linux-*.txt` by hand -- always regenerate all three together, since
-a stale lock on only one arch is exactly the drift #1017 closes out).
-`--exclude-newer` pins resolution to a fixed point in time so the run is
-reproducible (see "Reproducibility" below) -- update the date to today (UTC)
-when you actually intend to pick up newer releases, and record the new date
-in all three files' headers:
+To regenerate all four locks after editing any `requirements*.in`, install the
+pinned uv and run the shared script from the repo root (never edit
+`requirements-linux-*.txt` or `requirements-test.txt` by hand -- a stale lock
+on only one arch is exactly the drift #1017 closes out):
 
 ```bash
-cd deploy/aligner
-for arch in amd64 arm64; do
-  case "$arch" in
-    amd64) platform=x86_64-manylinux_2_28 ;;
-    arm64) platform=aarch64-manylinux_2_28 ;;
-  esac
-  docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
-    bash -c "pip install -q uv==0.9.7 && uv pip compile --generate-hashes \
-      --python-version 3.14 --python-platform $platform \
-      --extra-index-url https://download.pytorch.org/whl/cpu \
-      --index-strategy unsafe-best-match --no-header --no-emit-index-url \
-      --only-binary :all: --no-binary demucs \
-      --no-binary antlr4-python3-runtime \
-      --exclude-newer 2026-12-18T15:00:00Z \
-      requirements.in -o requirements-linux-$arch.txt"
-done
-
-# CUDA lock (amd64 only): same recipe, cu132 index, its own input
-# (requirements-cuda.in) and output file.
-docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
-  bash -c 'pip install -q uv==0.9.7 && uv pip compile --generate-hashes \
-    --python-version 3.14 --python-platform x86_64-manylinux_2_28 \
-    --extra-index-url https://download.pytorch.org/whl/cu132 \
-    --index-strategy unsafe-best-match --no-header --no-emit-index-url \
-    --only-binary :all: --no-binary demucs \
-    --no-binary antlr4-python3-runtime \
-    --exclude-newer 2026-12-18T15:00:00Z \
-    requirements-cuda.in -o requirements-linux-amd64-cuda.txt'
+pip install --require-hashes -r .github/aligner-lock-tools.txt
+scripts/regenerate-sidecar-locks.sh deploy/aligner
 ```
 
-(`--platform linux/amd64` on `docker run` is the HOST container running the
-resolver, not the target -- `uv`'s `--python-platform` cross-resolves
-without needing to execute on that architecture, which is also how CI, an
-`ubuntu-latest` amd64 runner, can regenerate the arm64 lock.
-`--index-strategy unsafe-best-match` is required: without it `uv` refuses to
-mix `torch`/`torchaudio` from the CPU index with every other package from
-PyPI's default index.) Re-add each file's header block by hand afterward
-(`uv --no-header` strips it).
+The script holds the per-lock `uv pip compile --generate-hashes` recipes,
+including Python 3.14, the per-arch `--python-platform` values
+(`x86_64-manylinux_2_28` / `aarch64-manylinux_2_28`) and the CPU versus cu132
+extra index. `--index-strategy unsafe-best-match` is required: without it
+`uv` refuses to mix `torch`/`torchaudio` from the PyTorch index with every
+other package from PyPI. The script reads the `uv==0.9.7` pin from
+`.github/aligner-lock-tools.txt` and refuses a different uv version, because
+uv's output formatting affects the lock bytes. Resolution uses
+`--python-platform`, so it needs neither Docker nor the target architecture;
+`UV=/path/to/uv` overrides the uv binary.
 
 `requirements-test.txt` is hash-pinned the same way, but portable (a single
-file, no `--python-platform`): it carries `fastapi` and `python-multipart`
-(the HTTP layer the tests drive) at the versions `requirements.in` pins --
-`requirements-test.in` lists them unpinned under `-c requirements.in`, so the
-runtime file stays their one pin home. A constraint pins only what is
-requested, so the test lock never pulls in
-`torch`/`demucs`/`faster-whisper`/`transformers`. Regenerate it after
-changing either file (same `--exclude-newer` reproducibility note applies):
-
-```bash
-cd deploy/aligner && docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
-  bash -c 'pip install -q uv==0.9.7 && uv pip compile --generate-hashes \
-    --python-version 3.14 --no-header --no-emit-index-url \
-    --exclude-newer 2026-12-18T15:00:00Z \
-    requirements-test.in -o requirements-test.txt'
-```
+file, no extra index and a test-only closure): it carries `fastapi` and
+`python-multipart` (the HTTP layer the tests drive) at the versions
+`requirements.in` pins -- `requirements-test.in` lists them unpinned under
+`-c requirements.in`, so the runtime file stays their one pin home. A
+constraint pins only what is requested, so the test lock never pulls in
+`torch`/`demucs`/`faster-whisper`/`transformers`. The same script regenerates
+it together with the three per-arch locks.
 
 ### Reproducibility
 
-Every regeneration command above pins `--exclude-newer <RFC3339 timestamp>`
-so re-running it resolves the same versions rather than whatever the CPU
-index/PyPI happen to serve that day -- without it, a routine re-run for an
-unrelated edit can silently pick up an unrequested transitive bump (measured
-here: a same-day re-resolution without `--exclude-newer` picked up
-`filelock` 4.0.3 over an older committed 4.0.1). Each lock file's own header
-records the exact date its content was verified to reproduce against; keep
-that date in sync with whatever you pass on the command line, and re-verify
-(regenerate, then diff against the committed file) before trusting a new
-date.
+Every resolution pins `--exclude-newer <RFC3339 timestamp>` so re-running it
+resolves the same versions rather than whatever the CPU index/PyPI happen to
+serve that day -- without it, a routine re-run for an unrelated edit can
+silently pick up an unrequested transitive bump (measured here: a same-day
+re-resolution without `--exclude-newer` picked up `filelock` 4.0.3 over an
+older committed 4.0.1). `--exclude-newer` defaults to the script's start time
+(UTC); pass an explicit timestamp to reproduce or advance a cutoff.
 
-That header line (`# Generated: --exclude-newer <timestamp>`) is also the
-one place CI reads the date from: `scripts/check-aligner-locks-fresh.sh`
-(ci.yml's "Verify aligner locks are fresh" step) re-resolves each lock with
-the recipe above at that lock's own recorded date and fails if the committed
-requirement lines differ, so bumping the date is a header edit plus a
-regeneration, with no workflow change. The comparison skips the leading
-comment/blank block (the hand-written header) and compares everything from
-the first requirement line on. Run the script locally with uv 0.9.7 on PATH
-(or `UV=/path/to/uv`) before pushing a lock change. Dependabot is configured
-to leave the per-arch locks alone (`.github/dependabot.yml`), so a Dependabot
-bump of a pin in `requirements.in` needs a regeneration follow-up commit.
+Each lock's header ends with a `# Generated: --exclude-newer <timestamp>`
+line recording the cutoff its body was resolved at. The script preserves the
+hand-written header above that line and replaces or adds the Generated line
+and body together. When the committed body is byte-for-byte what the fresh
+resolution produces and the recorded cutoff still reproduces it, the file is
+left untouched, so repeated runs do not create empty commits. All requested
+locks are resolved and staged before any file is written, so a failed
+resolution leaves every lock as it was.
+
+That Generated line is also the one place CI reads the cutoff from:
+`scripts/regenerate-sidecar-locks.sh --check deploy/aligner` (wrapped by
+`scripts/check-aligner-locks-fresh.sh` for ci.yml's "Verify aligner locks are
+fresh" step, and run directly by dependabot-auto-approve.yml) re-resolves each
+lock at its own recorded cutoff, ignores the hand-written header, and fails if
+the committed requirement lines differ or a lock lacks exactly one Generated
+line. Run it locally before pushing a lock change.
+
+### Dependabot auto-regeneration
+
+Dependabot is configured to leave the per-arch locks alone
+(`.github/dependabot.yml`), so a Dependabot bump of a pin in
+`requirements.in`, `requirements-cuda.in` or `requirements-test.in` arrives
+with stale locks. `.github/workflows/dependabot-sidecar-locks.yml` handles
+that on Dependabot PRs only: it checks out the PR base and head, runs the
+trusted base-branch copy of `scripts/regenerate-sidecar-locks.sh` against the
+head tree with `--exclude-newer` set to the run timestamp, and, only if a
+lock changed, commits the regenerated locks back to the PR branch through
+GitHub's API using a dedicated GitHub App token. The App commit is signed and
+triggers normal `pull_request` CI; a `GITHUB_TOKEN` push would not run the
+sidecar tests. If regeneration produces no diff, the job pushes nothing.
+
+`dependabot-auto-approve.yml` no longer skips this directory's PRs: it checks
+the same freshness script on the PR head before approving or enabling
+auto-merge, so a stale lock stays unapproved.
+
+Setup: install a GitHub App with Contents read/write on this repository, set
+repository variable `LOCK_BOT_CLIENT_ID` to its client ID, set repository
+variable `LOCK_BOT_LOGIN` to its bot login (`<app-slug>[bot]`), and add secret
+`LOCK_BOT_PRIVATE_KEY` (its private key) as a Dependabot secret under Settings
+> Secrets and variables > Dependabot -- Dependabot-triggered workflow runs can
+only read Dependabot secrets, not Actions secrets. `dependabot-auto-approve.yml`
+accepts only verified commits authored by `dependabot[bot]` or by
+`LOCK_BOT_LOGIN`, so a human commit on the branch blocks auto-approval. The
+ruleset requires signed commits; the API-created commit is signed by GitHub.
+If a human commit lands on one of these Dependabot PRs, Dependabot stops
+rebasing it; comment `@dependabot recreate` to recreate the PR and re-fire the
+workflow.
 
 ## Known limitations and follow-ups
 

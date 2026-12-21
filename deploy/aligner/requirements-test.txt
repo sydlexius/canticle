@@ -7,18 +7,15 @@
 # TEST-only. These tools are installed into a throwaway environment, never
 # into the shipped image.
 #
-# Regenerate after editing requirements-test.in or requirements.in (resolved
-# in a linux/amd64 container for a faithful transitive closure, same recipe
-# as deploy/yamnet-detector/requirements-test.txt). --exclude-newer pins
-# resolution to this lock's generation time (recorded below) for a
-# reproducible re-run -- see requirements-linux-amd64.txt's header for why
-# this matters:
-#   cd deploy/aligner && docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
-#     bash -c 'pip install -q uv==0.9.7 && uv pip compile --generate-hashes \
-#       --python-version 3.14 --no-header --no-emit-index-url \
-#       --exclude-newer 2026-12-18T15:00:00Z \
-#       requirements-test.in -o requirements-test.txt'
-#   (then re-add this header block)
+# Regenerate ALL FOUR locks in deploy/aligner together after editing
+# requirements-test.in or requirements.in (same recipe as
+# deploy/yamnet-detector/requirements-test.txt, resolved at Python 3.14 and
+# x86_64-manylinux_2_28 for a faithful closure). Install the pinned uv then
+# run from the repo root:
+#   pip install --require-hashes -r .github/aligner-lock-tools.txt
+#   scripts/regenerate-sidecar-locks.sh deploy/aligner
+# The script uses --exclude-newer (default: script start time) and records
+# that cutoff in the Generated line below. Never edit this lock by hand.
 #
 # Generated: --exclude-newer 2026-12-18T15:00:00Z (verified to reproduce this
 # exact lock byte-for-byte).

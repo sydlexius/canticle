@@ -1,9 +1,12 @@
-# GENERATED -- hash-pinned uv for ci.yml's "Verify aligner locks are fresh"
-# step (pip install --require-hashes, Scorecard Pinned-Dependencies, #636).
-# Kept at uv==0.9.7 to match the regeneration recipe in deploy/aligner/README.md
-# (another uv version may format lock output differently and fail the byte
-# comparison). Lives outside every Dependabot pip directory on purpose, so the
-# resolver version only moves together with that recipe. Regenerate with:
+# GENERATED -- hash-pinned uv for scripts/regenerate-sidecar-locks.sh, which
+# resolves the aligner and yamnet-detector locks, and for every workflow step
+# that runs it (ci.yml's "Verify aligner locks are fresh",
+# dependabot-sidecar-locks.yml, dependabot-auto-approve.yml) via
+# pip install --require-hashes (Scorecard Pinned-Dependencies, #636).
+# Kept at uv==0.9.7 because the script's output formatting is part of the lock
+# bytes comparison and the script refuses a different uv version. Lives
+# outside every Dependabot pip directory on purpose, so the resolver version
+# only moves together with the script. Regenerate with:
 #   echo 'uv==0.9.7' | uv pip compile --generate-hashes --universal \
 #     --no-header --no-emit-index-url - -o .github/aligner-lock-tools.txt
 #   (then re-add this header block)

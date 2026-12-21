@@ -164,6 +164,59 @@ sidecar.** New Canticle tolerates the old flat-map response (it degrades safely
 to "not instrumental"); the *old* Canticle cannot parse `{mean,max}` and would
 error on every detection until it is upgraded. So: Canticle, then sidecar.
 
+## Dependency lock
+
+`requirements.in` and `requirements-test.in` carry the direct pins. Both
+`requirements.txt` (runtime) and `requirements-test.txt` (test-only) are
+fully hash-pinned generated locks installed with `--require-hashes`; never
+edit them by hand. They regenerate together from their `.in` sources with the
+shared script from the repo root:
+
+```bash
+pip install --require-hashes -r .github/aligner-lock-tools.txt
+scripts/regenerate-sidecar-locks.sh deploy/yamnet-detector
+```
+
+The script encodes the yamnet recipe (`--python-version 3.13
+--python-platform x86_64-manylinux_2_28 --generate-hashes --no-emit-index-url`)
+and reads the pinned `uv==0.9.7` from `.github/aligner-lock-tools.txt`,
+refusing any other uv version because uv's output formatting affects the lock
+bytes. Resolution cross-resolves via `--python-platform`, so it needs neither
+Docker nor an amd64 host (`UV=/path/to/uv` overrides the uv binary).
+`--exclude-newer` defaults to the script's start time (UTC); pass
+`--exclude-newer <RFC3339 timestamp>` to reproduce or advance a cutoff. The
+script preserves each lock's hand-written header, including the unsafe-packages
+marker line `requirements.txt` keeps, and writes a
+`# Generated: --exclude-newer <timestamp>` line at the end of the header. Once a
+lock carries its Generated line, if the fresh requirement body matches the
+committed body and the recorded cutoff still reproduces it, the file is left
+untouched; if any resolution fails, no lock is written.
+`scripts/regenerate-sidecar-locks.sh --check deploy/yamnet-detector` re-resolves
+both locks at their own recorded cutoffs and fails if a body differs or a
+Generated line is missing.
+
+On a Dependabot PR under this directory,
+`.github/workflows/dependabot-sidecar-locks.yml` runs the trusted base-branch
+copy of that script against the PR head at the run timestamp and, if a lock
+changed, commits the regenerated locks back through GitHub's API with a
+dedicated lock bot GitHub App token (signed commit, triggers normal CI; no
+diff means no commit). `dependabot-auto-approve.yml` checks the same freshness
+script on the PR head before approving or enabling auto-merge. The checked-in
+locks predate this shared script (they were generated with uv 0.5.31 and do
+not yet have a Generated line), so their first regeneration rewrites both
+bodies with uv 0.9.7 and adds the line.
+
+Setup for the lock bot: install a GitHub App with Contents read/write on this
+repository, set repository variable `LOCK_BOT_CLIENT_ID` to its client ID, set
+repository variable `LOCK_BOT_LOGIN` to its bot login (`<app-slug>[bot]`), and
+add secret `LOCK_BOT_PRIVATE_KEY` (its private key) as a Dependabot secret
+under Settings > Secrets and variables > Dependabot, since Dependabot-triggered
+runs cannot read Actions secrets. `dependabot-auto-approve.yml` accepts only
+verified commits authored by `dependabot[bot]` or by `LOCK_BOT_LOGIN`, so a
+human commit on the branch blocks auto-approval. If a human commit lands on a
+Dependabot PR, Dependabot stops rebasing it; comment `@dependabot recreate` to
+recreate the PR and re-fire the workflow.
+
 ## Test
 
 A response-shape test that stubs the model (no model download):
