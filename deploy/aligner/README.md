@@ -216,15 +216,14 @@ docker run --rm --gpus all -p 8080:8080 -v aligner-data:/data canticle-aligner:c
 curl -s localhost:8080/health   # "device": "cuda" on a GPU host, "cpu" otherwise
 ```
 
-Why cu132, and two cuBLAS majors: torch 2.15.0 (taken for its
-`torch.load` security fixes, see `requirements.in`) publishes no CUDA 12
-wheel; its cp314 CUDA builds are cu132 and newer, and the lock names the cu132
+Why cu132, and two cuBLAS majors: torch 2.16.0 (see `requirements.in`)
+publishes no CUDA 12 wheel; its cp314 CUDA builds are cu132 and newer, and the lock names the cu132
 index explicitly so a later torch bump cannot silently move the CUDA line (and
-the host driver floor below). ctranslate2 4.9.2 (faster-whisper's engine)
+the host driver floor below). ctranslate2 4.9.4 (faster-whisper's engine)
 is still a CUDA 12 build: it dlopens `libcublas.so.12`
 and, with a static CUDA runtime, needs **no cuDNN at all**. So the CUDA input
 file `requirements-cuda.in` adds `nvidia-cublas-cu12` (12.8.4.1, the cuBLAS
-ctranslate2's 4.8.4 through 4.9.2 wheels are built against) for ctranslate2 alone. The two
+ctranslate2's 4.8.4 through 4.9.4 wheels are built against) for ctranslate2 alone. The two
 coexist by design: different sonames (`libcublas.so.13` in
 `site-packages/nvidia/cu13/lib`, `libcublas.so.12` in
 `site-packages/nvidia/cublas/lib`). torch finds its own through the DT_RPATH
@@ -246,7 +245,7 @@ and every shared library under `torch/lib` and `site-packages/nvidia/*/lib`
 must `ctypes.CDLL`-load, so a missing library fails the build instead of
 segfaulting the first `/align`. Only the optional nvshmem/cufile cluster
 plugins are skipped. (That full sweep is why the CUDA variant apt-installs
-`libquadmath0`: torch 2.15.0 bundles a `libgfortran.so.5` that needs it.) There is no GPU at build time, so on-GPU behavior is verified by
+`libquadmath0`: torch 2.16.0 bundles a `libgfortran.so.5` that needs it.) There is no GPU at build time, so on-GPU behavior is verified by
 hand: run the container with `--gpus all` and check `/health` reports
 `cuda`, then POST a real `/align` request.
 
@@ -257,8 +256,8 @@ https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.htm
 NVIDIA's minor-version compatibility lets CUDA 13.x applications start on
 580+ drivers, but without features that need the newer driver (PTX JIT of
 13.2-built kernels among them); that configuration is untested here, so treat
-595.45.04 as the floor. (cuBLAS 13.4.1.3 is CUDA 13.2 Update 2's own
-cuBLAS; only nvJitLink, 13.5.79, comes from a later 13.x toolkit, which
+595.45.04 as the floor. (cuBLAS 13.4.3.11 is the CUDA 13.2 cuBLAS;
+only nvJitLink, 13.5.79, comes from a later 13.x toolkit, which
 cuda-toolkit 13.2.2's `>=13.2.86,<14` allows and which runs on an R595
 driver under that same minor-version compatibility.) The same driver runs
 ctranslate2's CUDA 12 cuBLAS (drivers are backward compatible). Also needed: the NVIDIA Container Toolkit
@@ -272,7 +271,7 @@ tags and platforms are listed under "Published images" above.
 The CPU variant installs from one of
 `requirements-linux-amd64.txt` / `requirements-linux-arm64.txt` (picked by
 `TARGETARCH`, #1017), whose `torch`/`torchaudio` entries (pinned to
-2.15.0/2.11.1, see `requirements.in`) resolve against the PyTorch CPU index
+2.16.0/2.11.1, see `requirements.in`) resolve against the PyTorch CPU index
 (`https://download.pytorch.org/whl/cpu`, passed as `--extra-index-url`),
 because PyPI's x86_64 `torch` wheel is the CUDA build and would add ~5 GB of
 unused `nvidia-*` CUDA libraries. A build-time check fails the build if a
@@ -289,7 +288,7 @@ every `/align` returned 500 on amd64 (arm64's build of the library was
 unaffected).
 
 Dropping whisperx (#1016) lets faster-whisper resolve its own ctranslate2
-unconstrained by whisperx's `<4.5.0` pin; it resolves 4.9.2, whose bundled
+unconstrained by whisperx's `<4.5.0` pin; it resolves 4.9.4, whose bundled
 library already ships with the executable-stack flag clear on **both**
 arches -- verified at build time (see the Dockerfile's `patchelf
 --print-execstack` before/after log): `execstack: -` before the patch runs,

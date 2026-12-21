@@ -25,7 +25,7 @@ def fail(msg: str) -> None:
 
 
 # torch's CUDA major (the lock's +cu132 build). ctranslate2 is a DIFFERENT
-# major: 4.9.2 is a CUDA 12 build that dlopens libcublas.so.12, which the
+# major: 4.9.4 is a CUDA 12 build that dlopens libcublas.so.12, which the
 # image carries separately (nvidia-cublas-cu12, requirements-cuda.in) and
 # which is checked by soname below. Changing torch's CUDA line is a deliberate
 # edit here, the lock, the Dockerfile and the README's host-driver floor.
@@ -78,7 +78,7 @@ failures: list = []
 #   after torch: the real /align process shape. torch has already mapped its
 #     own CUDA 13 cuBLAS (libcublas.so.13 via its DT_RPATH), and the CUDA 12
 #     copy must still load beside it rather than be satisfied by, or clash
-#     with, the CUDA 13 one. Note torch 2.15.0's _preload_cuda_deps globs
+#     with, the CUDA 13 one. Note torch 2.16.0's _preload_cuda_deps globs
 #     nvidia/cublas/lib BEFORE nvidia/cu13/lib, so `import torch` itself
 #     ctypes-loads (RTLD_LOCAL) the CUDA 12 copy here: this probe passes even
 #     without ldconfig, which is why the "alone" probe exists. That preload is
