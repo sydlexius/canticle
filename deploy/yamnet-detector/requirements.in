@@ -1,6 +1,6 @@
 fastapi==0.167.0
 uvicorn[standard]==0.56.0
-python-multipart==0.0.34
+python-multipart==0.0.36
 tensorflow-cpu==2.22.0
 soundfile==0.14.0
 numpy==2.5.5
