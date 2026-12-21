@@ -66,8 +66,12 @@ updates:
   # removes the drift that used to accidentally paper over an aging pin, so the
   # pins now REQUIRE an update mechanism rather than merely benefiting from one.
   #
-  # Dependabot regenerates the --require-hashes hashes on a bump, so both the
-  # runtime lock and the test lock stay installable.
+  # Dependabot can bump the pins but cannot regenerate uv's hash-pinned locks
+  # from the .in sources. .github/workflows/dependabot-sidecar-locks.yml runs
+  # scripts/regenerate-sidecar-locks.sh on its PRs at the run timestamp and
+  # commits both the fresh runtime and test locks with the lock bot GitHub App;
+  # dependabot-auto-approve.yml verifies lock freshness on the PR head before
+  # approving or enabling auto-merge.
   #
   # deploy/yamnet-detector/.python-version pins Dependabot's resolver to 3.13,
   # the image's Python (Dockerfile FROM python:3.13-slim). Without it Dependabot
@@ -101,7 +105,7 @@ updates:
   # one extra, nvidia-cublas-cu12 for ctranslate2); the generated, fully
   # hash-pinned locks (requirements-linux-amd64.txt / -arm64.txt /
   # -amd64-cuda.txt / requirements-test.txt, #1017) are regenerated from them
-  # per deploy/aligner/README.md.
+  # by scripts/regenerate-sidecar-locks.sh (see deploy/aligner/README.md).
   #
   # OBSERVED, no longer hypothetical: Dependabot edited the per-arch locks
   # directly, bumping TRANSITIVE packages to versions their parents forbid
@@ -116,12 +120,16 @@ updates:
   # load-bearing one -- `allow: direct` alone cannot help while those entries
   # parse as direct), and `allow: direct` confines bumps to packages named in
   # requirements.in / requirements-test.in (requirements-test.txt matches its
-  # .in by basename, so its transitives are correctly indirect). On any such
-  # bump, regenerating the locks is a follow-up commit; ci.yml's aligner-test
-  # job ("Aligner Sidecar Tests") is red on the PR until that lands. That job
-  # is not a required check on main, so a red run does NOT block a merge:
-  # dependabot-auto-approve.yml leaves this directory's PRs unapproved and
-  # without auto-merge for that reason. Merge one only after the follow-up.
+  # .in by basename, so its transitives are correctly indirect). A Dependabot
+  # bump therefore reaches the PR with stale locks:
+  # .github/workflows/dependabot-sidecar-locks.yml runs the trusted base-branch
+  # copy of the script against the PR head at the run timestamp and commits the
+  # fresh locks with the lock bot GitHub App (signed, triggers normal CI; no
+  # diff means no commit). ci.yml's aligner-test job ("Aligner Sidecar Tests")
+  # is not a required check on main, so a stale lock would not block a merge by
+  # itself; dependabot-auto-approve.yml closes that gap by running the same
+  # script with --check on the PR head and only approving or enabling
+  # auto-merge when the locks are fresh.
   #
   # deploy/aligner/.python-version pins Dependabot's resolver to 3.14, the
   # image's Python (Dockerfile FROM python:3.14-slim), for the same reason as
@@ -159,7 +167,7 @@ updates:
     # No torch/torchaudio ignore: the 2.8.0 hold ended with #1068. A torch
     # bump from here needs no code change (torchaudio 2.11 is stable-ABI and
     # the Dockerfile's build-time forced_align call proves the pairing), only
-    # the usual lock regeneration follow-up described above.
+    # the automatic lock regeneration described above.
 
   # The JS test tooling (vitest, jsdom and their transitive tree). Nothing here
   # ships: package-lock.json feeds only `npm ci` + `npm test`. This ecosystem

@@ -17,24 +17,16 @@
 # torch/torchaudio (and anything that vendors a native torch extension) can
 # legitimately differ.
 #
-# Regenerate BOTH files together after any requirements.in edit -- a stale
-# lock on only one arch is exactly the drift #1017 closes out. Resolved
-# under Python 3.14 (the base image, see Dockerfile) inside a linux/amd64
-# HOST container (uv cross-resolves via --python-platform without needing
-# to run on the target arch). --exclude-newer pins resolution to this lock's
-# generation time (recorded below) so a re-run reproduces the same versions
-# rather than picking up whatever shipped on PyPI/the CPU index since:
-#   cd deploy/aligner && docker run --rm --platform linux/amd64 \
-#     -v "$PWD":/w -w /w python:3.14-slim \
-#     bash -c 'pip install -q uv==0.9.7 && uv pip compile --generate-hashes \
-#       --python-version 3.14 --python-platform x86_64-manylinux_2_28 \
-#       --extra-index-url https://download.pytorch.org/whl/cpu \
-#       --index-strategy unsafe-best-match --no-header --no-emit-index-url \
-#       --only-binary :all: --no-binary demucs \
-#       --no-binary antlr4-python3-runtime \
-#       --exclude-newer 2026-12-11T16:00:00Z \
-#       requirements.in -o requirements-linux-amd64.txt'
-#   (then re-add this header block)
+# Regenerate ALL FOUR locks in this directory together after any
+# requirements*.in edit -- see deploy/aligner/README.md. Install the pinned uv
+# then run from the repo root:
+#   pip install --require-hashes -r .github/aligner-lock-tools.txt
+#   scripts/regenerate-sidecar-locks.sh deploy/aligner
+# The script cross-resolves this lock with --python-version 3.14 and
+# --python-platform x86_64-manylinux_2_28 from requirements.in, using the
+# PyTorch CPU index, at --exclude-newer (default: script start time), and
+# records that cutoff in the Generated line below. Never edit this lock by
+# hand.
 #
 # Generated: --exclude-newer 2026-12-11T16:00:00Z (verified to reproduce this
 # exact lock, including filelock==4.5.0, byte-for-byte).

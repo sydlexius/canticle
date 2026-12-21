@@ -1,0 +1,256 @@
+name: Regenerate Sidecar Locks
+
+# Dependabot can bump the sidecars' .in pins but cannot regenerate the
+# hash-pinned lock files, so every pip Dependabot PR under deploy/aligner or
+# deploy/yamnet-detector arrived with stale locks and a red sidecar test.
+# This workflow regenerates the touched sidecars' locks with the same script
+# the READMEs document, then commits them back to the PR branch.
+#
+# Security and trigger shape:
+#   - pull_request only, never pull_request_target.
+#   - The job runs only when the actor is the PR author and that author is
+#     dependabot[bot], and the PR head is this repository (not a fork). Other
+#     PRs skip it. Comparing the actor to the payload's PR author avoids a
+#     bare spoofable actor equality check while still requiring Dependabot.
+#   - Workflow permissions are empty; contents: write is granted only to this
+#     job, and both checkouts set persist-credentials: false. The write token
+#     is minted only after a real diff is found.
+#   - The regeneration script is executed from the PR BASE checkout, against
+#     the PR HEAD files, so a PR cannot rewrite the script that runs here.
+#
+# Why a GitHub App token instead of GITHUB_TOKEN: a push made with
+# GITHUB_TOKEN does not trigger workflows, so ci.yml's "Aligner Sidecar Tests"
+# and yamnet.yml would not run on the regenerated head. The lock bot App push
+# fires pull_request synchronize, which reruns normal CI. It also lets us
+# append the commit through GitHub's createCommitOnBranch mutation, which
+# GitHub signs automatically; the branch ruleset requires signed commits, so a
+# local unsigned git commit push would be rejected. The mutation uses
+# expectedHeadOid, so a branch that moved meanwhile is never overwritten.
+#
+# --exclude-newer is set to the run timestamp, so the bumped package is
+# admitted and each regenerated lock records its own reproducible cutoff in
+# its `# Generated: --exclude-newer <RFC3339>` header line. If regeneration
+# produces no file diff, the job stops before minting a token or pushing.
+#
+# Foreign commits: Dependabot stops rebasing a PR once it carries a commit
+# from someone else. To recover one of these PRs (including after a workflow
+# fix), comment `@dependabot recreate`; that recreates the PR and re-fires
+# this workflow.
+#
+# Prerequisites:
+#   - A GitHub App installed on this repository with Contents: read and write.
+#   - Repository variable LOCK_BOT_CLIENT_ID: the App's client ID.
+#   - Dependabot secret LOCK_BOT_PRIVATE_KEY: the App's private key (Settings
+#     > Secrets and variables > Dependabot). Dependabot-triggered workflow runs
+#     can only read Dependabot secrets, not Actions secrets.
+#   - Branch ruleset requiring signed commits (Protect main); the API-created
+#     commit is signed by GitHub, which is why this does not use git push.
+#
+# Related: .github/workflows/dependabot-auto-approve.yml checks the same
+# freshness script on the PR head before approving or enabling auto-merge.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'deploy/aligner/requirements*.in'
+      - 'deploy/aligner/requirements*.txt'
+      - 'deploy/yamnet-detector/requirements*.in'
+      - 'deploy/yamnet-detector/requirements*.txt'
+
+permissions: {}
+
+concurrency:
+  group: dependabot-sidecar-locks-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  regenerate:
+    name: Regenerate sidecar locks
+    runs-on: ubuntu-latest
+    if: >-
+      github.actor == github.event.pull_request.user.login
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.head.repo.fork == false
+      && github.event.pull_request.head.ref != github.event.repository.default_branch
+    permissions:
+      contents: write # App token plus createCommitOnBranch commit fresh locks to the PR branch
+    timeout-minutes: 15
+    steps:
+      - name: Check out PR base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Check out PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Install pinned uv
+        run: pip install --require-hashes -r base/.github/aligner-lock-tools.txt
+
+      - name: Regenerate touched sidecar locks
+        id: regen
+        run: |
+          set -euo pipefail
+          touched=()
+          for sidecar in deploy/aligner deploy/yamnet-detector; do
+            rc=0
+            diff -qr "base/$sidecar" "pr/$sidecar" >/dev/null || rc=$?
+            if [ "$rc" -eq 1 ]; then
+              touched+=("$sidecar")
+            elif [ "$rc" -ne 0 ]; then
+              echo "::error::could not compare $sidecar between PR base and head (diff exit $rc)"
+              exit 1
+            fi
+          done
+          if [ "${#touched[@]}" -eq 0 ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No sidecar dependency files changed; nothing to regenerate."
+            exit 0
+          fi
+          echo "Touched sidecar directories: ${touched[*]}"
+          cutoff="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "cutoff=$cutoff" >> "$GITHUB_OUTPUT"
+          # Run the trusted base copy of the script against the PR head tree.
+          (cd pr && bash ../base/scripts/regenerate-sidecar-locks.sh \
+            --exclude-newer "$cutoff" "${touched[@]}")
+          changed_files="$(git -C pr diff --name-only)"
+          if [ -z "$changed_files" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Locks are already fresh; nothing to commit."
+            exit 0
+          fi
+          while IFS= read -r path; do
+            case "$path" in
+              deploy/aligner/requirements*.txt|deploy/yamnet-detector/requirements*.txt) ;;
+              *)
+                echo "::error::unexpected file modified by lock regeneration: $path"
+                exit 1
+                ;;
+            esac
+          done <<< "$changed_files"
+          if [ -n "$(git -C pr ls-files --others --exclude-standard)" ]; then
+            echo "::error::lock regeneration left untracked files in pr"
+            exit 1
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          printf 'Regenerated files:\n%s\n' "$changed_files"
+
+      - name: Create lock bot token
+        id: lock-bot-token
+        if: steps.regen.outputs.changed == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.LOCK_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.LOCK_BOT_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit regenerated locks to PR branch
+        if: steps.regen.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.lock-bot-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CUTOFF: ${{ steps.regen.outputs.cutoff }}
+          PAYLOAD_FILE: ${{ runner.temp }}/create-commit.json
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import subprocess
+
+          pr_dir = "pr"
+          allowed_dirs = {"deploy/aligner", "deploy/yamnet-detector"}
+          diff = subprocess.check_output(
+              ["git", "-C", pr_dir, "diff", "--name-only"], text=True
+          )
+          changed = [line for line in diff.splitlines() if line]
+          if not changed:
+              raise SystemExit("no modified lock files to commit")
+          additions = []
+          for path in changed:
+              dirname, basename = os.path.split(path)
+              if (
+                  dirname not in allowed_dirs
+                  or not basename.startswith("requirements")
+                  or not basename.endswith(".txt")
+              ):
+                  raise SystemExit(f"refusing to commit unexpected path: {path}")
+              with open(os.path.join(pr_dir, path), "rb") as handle:
+                  contents = base64.b64encode(handle.read()).decode("ascii")
+              additions.append({"path": path, "contents": contents})
+          pr_number = os.environ["PR_NUMBER"]
+          cutoff = os.environ["CUTOFF"]
+          payload = {
+              "query": (
+                  "mutation($input: CreateCommitOnBranchInput!) {"
+                  " createCommitOnBranch(input: $input) {"
+                  " commit { oid url }"
+                  " }"
+                  " }"
+              ),
+              "variables": {
+                  "input": {
+                      "branch": {
+                          "repositoryNameWithOwner": os.environ["REPO"],
+                          "branchName": os.environ["HEAD_REF"],
+                      },
+                      "expectedHeadOid": os.environ["HEAD_SHA"],
+                      "message": {
+                          "headline": (
+                              "chore(deps): regenerate sidecar locks "
+                              f"for #{pr_number}"
+                          ),
+                          "body": (
+                              "Regenerated the hash-pinned sidecar lock files "
+                              "from their .in sources at --exclude-newer "
+                              f"{cutoff} so the updated pins are installable by "
+                              "the sidecar tests.\n\n"
+                              "Created by "
+                              ".github/workflows/dependabot-sidecar-locks.yml "
+                              "with the lock bot GitHub App so normal "
+                              "pull_request workflows run on this commit."
+                          ),
+                      },
+                      "fileChanges": {"additions": additions},
+                  }
+              },
+          }
+          with open(os.environ["PAYLOAD_FILE"], "w", encoding="utf-8") as handle:
+              json.dump(payload, handle)
+          PY
+          response_file="$RUNNER_TEMP/create-commit-response.json"
+          gh api graphql --input "$PAYLOAD_FILE" > "$response_file"
+          python3 - "$response_file" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              result = json.load(handle)
+          errors = result.get("errors")
+          if errors:
+              raise SystemExit(f"createCommitOnBranch failed: {errors}")
+          result_data = result.get("data") or {}
+          mutation = result_data.get("createCommitOnBranch") or {}
+          commit = mutation.get("commit") or {}
+          oid = commit.get("oid")
+          if not oid:
+              raise SystemExit(f"createCommitOnBranch returned no commit: {result}")
+          print(f"Committed regenerated locks: {commit.get('url', oid)} ({oid})")
+          PY

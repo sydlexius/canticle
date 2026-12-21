@@ -1,25 +1,39 @@
 # Auto-approve Dependabot PRs for patch and minor updates, and hand them to
 # GitHub's native auto-merge. Major version bumps are left for manual review.
 #
-# Exception: a PR that changes anything under deploy/aligner/ is never approved
-# or auto-merged here. Dependabot can update requirements.in and
-# requirements-test.txt there but never the per-arch locks (dependabot.yml
-# hides them via exclude-paths), so a requirements.in bump always needs a
-# lock-regeneration follow-up commit and can never be correct to merge as
-# opened. The check that says so (ci.yml's "Aligner Sidecar Tests") is NOT a
-# required check on main, so native auto-merge merged #1304, #1305 and #1306
-# with it red, leaving requirements.in ahead of every lock.
+# Sidecar PRs (anything under deploy/aligner/ or deploy/yamnet-detector/) need
+# two extra things compared with other Dependabot PRs:
 #
-# The primary key is the PR's own changed-file list (the "Detect aligner
-# changes" step), not its branch name: a grouped Dependabot PR spanning several
-# pip directories gets a branch that carries no directory at all (#833 was
-# dependabot/pip/pip-55c7a475ee), and fetch-metadata derives its
-# `package-ecosystem` and `directory` outputs from the branch name, so those
-# read as "not the aligner" for exactly such a PR. The step fails closed: if
-# the listing fails, the job fails and nothing is approved, and the approve and
-# auto-merge steps require its output to be the explicit string 'false', so a
-# missing or empty output never approves. The fetch-metadata outputs and the
-# head-branch prefix stay as a second key.
+# 1. Metadata: dependabot-sidecar-locks.yml commits regenerated hash-pinned
+#    locks back to the PR with the lock bot GitHub App, so the PR head is no
+#    longer a dependabot[bot] commit. dependabot/fetch-metadata only reads the
+#    HEAD commit and refuses a non-Dependabot head, so it cannot classify the
+#    PR after regeneration. Sidecar PRs instead parse update-type from the
+#    commits authored by dependabot[bot] whose GitHub verification is true, and
+#    take the highest semver severity (major > minor > patch). That works both
+#    before and after the bot commit and fails closed if no verified Dependabot
+#    commit with a semver update type exists.
+#
+# 2. Freshness gate: the PR head's sidecar locks must reproduce from their .in
+#    sources at the cutoff recorded in each lock's own `# Generated:` header.
+#    The job checks out the PR head and base, installs the pinned uv from the
+#    BASE tree, and runs the BASE copy of scripts/regenerate-sidecar-locks.sh
+#    with --check against the touched sidecar directory in the head tree. The
+#    base copy is trusted; a PR cannot rewrite the checker. A stale lock fails
+#    this gate, so the approve and auto-merge steps (which use implicit
+#    success()) do not run. After the lock bot pushes fresh locks, the new
+#    synchronize run passes the gate and proceeds normally. Aligner PRs are no
+#    longer excluded wholesale: they can be approved and auto-merged once
+#    their locks are fresh.
+#
+# The primary key for "is this a sidecar PR" is the PR's own changed-file
+# list (the "Detect sidecar changes" step), not its branch name: a grouped
+# Dependabot PR spanning several pip directories gets a branch that carries no
+# directory at all (#833 was dependabot/pip/pip-55c7a475ee), and fetch-metadata
+# derives its `package-ecosystem` and `directory` outputs from the branch name,
+# so those read as "not the sidecar" for exactly such a PR. The step fails
+# closed: if the listing fails, is empty, or reaches the 3000-file truncation
+# limit, the job fails and nothing is approved.
 #
 # Merging is native: GitHub merges the PR itself once the branch ruleset's
 # required checks pass. A previous dependabot-merge.yml polled with
@@ -43,22 +57,17 @@ permissions: {}
 
 jobs:
   auto-approve:
+    name: Approve and enable auto-merge
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: write # enable auto-merge (gh pr merge --auto)
+      pull-requests: write # approve the PR and enable auto-merge
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     concurrency:
       group: dependabot-auto-approve-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - name: Fetch Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-        with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
-
-      - name: Detect aligner changes
+      - name: Detect sidecar changes
         id: changes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -76,27 +85,108 @@ jobs:
             exit 1
           fi
           # The endpoint returns at most 3000 files; a listing that long may be
-          # truncated, so it is not evidence that the aligner is untouched.
+          # truncated, so it is not evidence that a sidecar is untouched.
           if [ "$(wc -l <<<"$files")" -ge 3000 ]; then
             echo "::error::PR $PR_NUMBER changed-file listing may be truncated; refusing to classify it"
             exit 1
           fi
+          dirs=""
           if grep -q '^deploy/aligner/' <<<"$files"; then
-            aligner=true
-          else
-            aligner=false
+            dirs="deploy/aligner"
           fi
-          echo "aligner=$aligner" >> "$GITHUB_OUTPUT"
-          echo "PR $PR_NUMBER touches deploy/aligner/: $aligner"
+          if grep -q '^deploy/yamnet-detector/' <<<"$files"; then
+            dirs="${dirs:+$dirs }deploy/yamnet-detector"
+          fi
+          if [ -n "$dirs" ]; then
+            sidecar=true
+          else
+            sidecar=false
+          fi
+          echo "sidecar=$sidecar" >> "$GITHUB_OUTPUT"
+          echo "dirs=$dirs" >> "$GITHUB_OUTPUT"
+          echo "PR $PR_NUMBER touches sidecar dirs: ${dirs:-none}"
+
+      - name: Fetch Dependabot metadata
+        id: metadata
+        if: steps.changes.outputs.sidecar == 'false'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Read Dependabot update level from verified PR commits
+        id: sidecar-metadata
+        if: steps.changes.outputs.sidecar == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          messages="$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
+            --jq '.[] | select(.author.login == "dependabot[bot]") | select(.commit.verification.verified == true) | .commit.message')"
+          if [ -z "$messages" ]; then
+            echo "::error::PR $PR_NUMBER has no verified dependabot[bot] commit; refusing to classify it"
+            exit 1
+          fi
+          update_types="$(printf '%s\n' "$messages" \
+            | sed -n -E 's/^[[:space:]]*update-type:[[:space:]]*version-update:semver-(major|minor|patch)[[:space:]]*$/\1/p' \
+            | sort -u)"
+          if grep -qx 'major' <<< "$update_types"; then
+            level="major"
+          elif grep -qx 'minor' <<< "$update_types"; then
+            level="minor"
+          elif grep -qx 'patch' <<< "$update_types"; then
+            level="patch"
+          else
+            echo "::error::could not find a semver-major/minor/patch update-type in verified Dependabot commits for PR $PR_NUMBER"
+            exit 1
+          fi
+          echo "update-level=$level" >> "$GITHUB_OUTPUT"
+          echo "PR $PR_NUMBER Dependabot update level: $level"
+
+      - name: Check out PR head for lock freshness
+        if: steps.changes.outputs.sidecar == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+
+      - name: Check out PR base for lock freshness
+        if: steps.changes.outputs.sidecar == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Set up Python for lock freshness
+        if: steps.changes.outputs.sidecar == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Install pinned uv for lock freshness
+        if: steps.changes.outputs.sidecar == 'true'
+        run: pip install --require-hashes -r base/.github/aligner-lock-tools.txt
+
+      - name: Verify sidecar locks are fresh on PR head
+        if: steps.changes.outputs.sidecar == 'true'
+        env:
+          SIDECAR_DIRS: ${{ steps.changes.outputs.dirs }}
+        run: |
+          set -euo pipefail
+          read -r -a dirs <<< "$SIDECAR_DIRS"
+          (cd pr && bash ../base/scripts/regenerate-sidecar-locks.sh --check "${dirs[@]}")
 
       - name: Auto-approve patch and minor updates
         if: >-
-          contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
-          steps.metadata.outputs.update-type)
-          && steps.changes.outputs.aligner == 'false'
-          && !(steps.metadata.outputs.package-ecosystem == 'pip'
-          && steps.metadata.outputs.directory == '/deploy/aligner')
-          && !startsWith(github.event.pull_request.head.ref, 'dependabot/pip/deploy/aligner/')
+          (steps.changes.outputs.sidecar == 'false'
+          && contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
+          steps.metadata.outputs.update-type))
+          || (steps.changes.outputs.sidecar == 'true'
+          && contains(fromJSON('["patch", "minor"]'),
+          steps.sidecar-metadata.outputs.update-level))
         run: gh pr review --approve "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -104,12 +194,12 @@ jobs:
 
       - name: Enable auto-merge for patch and minor updates
         if: >-
-          contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
-          steps.metadata.outputs.update-type)
-          && steps.changes.outputs.aligner == 'false'
-          && !(steps.metadata.outputs.package-ecosystem == 'pip'
-          && steps.metadata.outputs.directory == '/deploy/aligner')
-          && !startsWith(github.event.pull_request.head.ref, 'dependabot/pip/deploy/aligner/')
+          (steps.changes.outputs.sidecar == 'false'
+          && contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
+          steps.metadata.outputs.update-type))
+          || (steps.changes.outputs.sidecar == 'true'
+          && contains(fromJSON('["patch", "minor"]'),
+          steps.sidecar-metadata.outputs.update-level))
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}

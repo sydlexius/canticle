@@ -7,16 +7,15 @@
 # TEST-only. These tools are installed into a THROWAWAY container in CI, never
 # into the shipped image -- the runtime lock is requirements.txt.
 #
-# Regenerate after editing requirements-test.in (resolved for the shipped Python
-# version and target arch, --python-platform pinned to linux/amd64's manylinux
-# tag rather than left to the build host, since this repo builds amd64 under
-# emulation on arm64 dev machines and a host-derived resolution would silently
-# pick the wrong wheels):
-#   docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.13-slim \
-#     bash -c 'pip install -q uv==0.5.31 && uv pip compile --generate-hashes \
-#       --python-version 3.13 --python-platform x86_64-manylinux_2_28 \
-#       --no-header --no-emit-index-url requirements-test.in -o requirements-test.txt'
-#   (then re-add this header block)
+# Regenerate BOTH yamnet locks together with the shared script from the repo
+# root:
+#   pip install --require-hashes -r .github/aligner-lock-tools.txt
+#   scripts/regenerate-sidecar-locks.sh deploy/yamnet-detector
+# The script resolves requirements-test.in with Python 3.13,
+# --python-platform x86_64-manylinux_2_28, and the pinned uv==0.9.7 at
+# --exclude-newer (default: script start time), preserves this header, and
+# adds a `# Generated: --exclude-newer <timestamp>` line before the body.
+# See deploy/yamnet-detector/README.md. Never edit this lock by hand.
 anyio==4.15.1 \
     --hash=sha256:6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101 \
     --hash=sha256:9f28306018cbd6d329e64a36d58256edff76dd996fe423bc957326e578b82a94
