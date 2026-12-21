@@ -3,16 +3,19 @@
 # top-level-only requirements.txt). The full transitive hash lock is
 # per-architecture: requirements-linux-amd64.txt / requirements-linux-arm64.txt
 # (see either file's header for the exact regeneration command).
-fastapi==0.167.0
-uvicorn[standard]==0.56.0
-python-multipart==0.0.34
-# torch 2.15.0 / torchaudio 2.11.1. The 2.8.0 hold ended at torch 2.14.0
-# (#1068); 2.14.1 was a Dependabot patch bump and 2.15.0 is taken for its
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+python-multipart==0.0.36
+# torch 2.16.0 / torchaudio 2.11.1. The 2.8.0 hold ended at torch 2.14.0
+# (#1068); 2.14.1 was a Dependabot patch bump, 2.15.0 was taken for its
 # `torch.load(weights_only=True)` hardening (2.15.0 release notes, Security:
 # pytorch/pytorch#194647 rejects NEWOBJ-without-BUILD pickles that exposed
 # uninitialized pybind11-backed objects; #200956 stops treating builtin
 # exceptions as safe globals after `import torch.distributed` and stops
-# calling overridden append/extend on allowlisted list subclasses). This
+# calling overridden append/extend on allowlisted list subclasses), and
+# 2.16.0 is the current Dependabot bump. 2.16.0 removes the TorchScript
+# frontend and TorchScript archive loading; this sidecar uses neither
+# (`torch.jit` is not called, and torch.hub loads state dicts). This
 # sidecar reaches that path: torchaudio's pipeline `bundle.get_model()`
 # (_aligner_models.py) loads its weights through torch.hub -> torch.load.
 # torch must be >= 2.13.0, the highest first-patched version among the torch
@@ -39,7 +42,7 @@ python-multipart==0.0.34
 # x86_64 torch is the CUDA build and pulls ~5 GB of nvidia-* CUDA libraries.
 # Keep the pins in exactly this `name==version` form -- it is what the lock
 # regeneration command resolves against.
-torch==2.15.0
+torch==2.16.0
 torchaudio==2.11.1
 # demucs is held at 4.0.1 (#1102 tracks 4.1.0): 4.1.0 requires sphn>=0.1.12,
 # which publishes no linux-aarch64 wheel (sdist only), and python:3.14-slim has
@@ -90,4 +93,4 @@ transformers==5.27.1
 # Face wav2vec2 align model loaded the way
 # _aligner_models.FasterWhisperAligner._load_align_model loads it, from an
 # empty cache. A cache written by 1.x loads offline under 2.x (same layout).
-huggingface-hub==2.7.0
+huggingface-hub==2.8.0

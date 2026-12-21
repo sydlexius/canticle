@@ -30,7 +30,7 @@ UV="${UV:-uv}"
 CPU_INDEX="https://download.pytorch.org/whl/cpu"
 # The CUDA lock (#1013) resolves torch against this index instead, from its
 # own source file requirements-cuda.in (requirements.in plus the CUDA 12
-# cuBLAS ctranslate2 needs). cu132: torch 2.15.0 publishes no CUDA 12 wheel
+# cuBLAS ctranslate2 needs). cu132: torch 2.16.0 publishes no CUDA 12 wheel
 # (see the lock's header).
 CUDA_INDEX="https://download.pytorch.org/whl/cu132"
 # Per-arch locks refuse sdist-only resolutions so a dependency with no wheel
