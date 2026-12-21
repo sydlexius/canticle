@@ -207,12 +207,15 @@ not yet have a Generated line), so their first regeneration rewrites both
 bodies with uv 0.9.7 and adds the line.
 
 Setup for the lock bot: install a GitHub App with Contents read/write on this
-repository, set repository variable `LOCK_BOT_CLIENT_ID` to its client ID, and
+repository, set repository variable `LOCK_BOT_CLIENT_ID` to its client ID, set
+repository variable `LOCK_BOT_LOGIN` to its bot login (`<app-slug>[bot]`), and
 add secret `LOCK_BOT_PRIVATE_KEY` (its private key) as a Dependabot secret
 under Settings > Secrets and variables > Dependabot, since Dependabot-triggered
-runs cannot read Actions secrets. If a human commit lands on a Dependabot PR,
-Dependabot stops rebasing it; comment `@dependabot recreate` to recreate the
-PR and re-fire the workflow.
+runs cannot read Actions secrets. `dependabot-auto-approve.yml` accepts only
+verified commits authored by `dependabot[bot]` or by `LOCK_BOT_LOGIN`, so a
+human commit on the branch blocks auto-approval. If a human commit lands on a
+Dependabot PR, Dependabot stops rebasing it; comment `@dependabot recreate` to
+recreate the PR and re-fire the workflow.
 
 ## Test
 

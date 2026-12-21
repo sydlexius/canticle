@@ -8,11 +8,13 @@
 #    locks back to the PR with the lock bot GitHub App, so the PR head is no
 #    longer a dependabot[bot] commit. dependabot/fetch-metadata only reads the
 #    HEAD commit and refuses a non-Dependabot head, so it cannot classify the
-#    PR after regeneration. Sidecar PRs instead parse update-type from the
-#    commits authored by dependabot[bot] whose GitHub verification is true, and
-#    take the highest semver severity (major > minor > patch). That works both
-#    before and after the bot commit and fails closed if no verified Dependabot
-#    commit with a semver update type exists.
+#    PR after regeneration. Sidecar PRs instead validate every PR commit: each
+#    must have GitHub verification true and be authored by dependabot[bot] or
+#    the lock bot App (LOCK_BOT_LOGIN). They then parse update-type from the
+#    verified dependabot[bot] commits and take the highest semver severity
+#    (major > minor > patch). That works both before and after the bot commit
+#    and fails closed if any commit is unverified or unauthorized, or if no
+#    verified Dependabot commit with a semver update type exists.
 #
 # 2. Freshness gate: the PR head's sidecar locks must reproduce from their .in
 #    sources at the cutoff recorded in each lock's own `# Generated:` header.
@@ -43,6 +45,9 @@
 #
 # Prerequisites:
 #   - Branch protection rules requiring status checks on main
+#   - Repository variable LOCK_BOT_LOGIN: the lock bot App's bot login
+#     (<app-slug>[bot]). Sidecar PRs with a lock bot commit fail closed until
+#     it is set.
 #   - "Allow GitHub Actions to create and approve pull requests" enabled
 #     (Settings > Actions > General > Workflow permissions)
 
@@ -120,14 +125,37 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          LOCK_BOT_LOGIN: ${{ vars.LOCK_BOT_LOGIN }}
         run: |
           set -euo pipefail
-          messages="$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
-            --jq '.[] | select(.author.login == "dependabot[bot]") | select(.commit.verification.verified == true) | .commit.message')"
-          if [ -z "$messages" ]; then
+          commits="$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
+            --jq '.[] | [.sha, (.author.login // "-"), (.commit.verification.verified | tostring)] | @tsv')"
+          if [ -z "$commits" ]; then
+            echo "::error::PR $PR_NUMBER lists no commits; refusing to classify it"
+            exit 1
+          fi
+          dependabot_commits=0
+          while IFS=$'\t' read -r sha author verified; do
+            if [ "$verified" != "true" ]; then
+              echo "::error::PR $PR_NUMBER commit $sha is not verified; refusing to classify it"
+              exit 1
+            fi
+            if [ "$author" = "dependabot[bot]" ]; then
+              dependabot_commits=$((dependabot_commits + 1))
+            elif [ -z "${LOCK_BOT_LOGIN:-}" ]; then
+              echo "::error::PR $PR_NUMBER commit $sha is authored by $author, not dependabot[bot], and repository variable LOCK_BOT_LOGIN is unset; refusing to classify it"
+              exit 1
+            elif [ "$author" != "$LOCK_BOT_LOGIN" ]; then
+              echo "::error::PR $PR_NUMBER commit $sha is authored by $author, not dependabot[bot] or $LOCK_BOT_LOGIN; refusing to classify it"
+              exit 1
+            fi
+          done <<< "$commits"
+          if [ "$dependabot_commits" -eq 0 ]; then
             echo "::error::PR $PR_NUMBER has no verified dependabot[bot] commit; refusing to classify it"
             exit 1
           fi
+          messages="$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
+            --jq '.[] | select(.author.login == "dependabot[bot]") | select(.commit.verification.verified == true) | .commit.message')"
           update_types="$(printf '%s\n' "$messages" \
             | sed -n -E 's/^[[:space:]]*update-type:[[:space:]]*version-update:semver-(major|minor|patch)[[:space:]]*$/\1/p' \
             | sort -u)"

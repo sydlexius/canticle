@@ -500,13 +500,17 @@ the same freshness script on the PR head before approving or enabling
 auto-merge, so a stale lock stays unapproved.
 
 Setup: install a GitHub App with Contents read/write on this repository, set
-repository variable `LOCK_BOT_CLIENT_ID` to its client ID, and add secret
+repository variable `LOCK_BOT_CLIENT_ID` to its client ID, set repository
+variable `LOCK_BOT_LOGIN` to its bot login (`<app-slug>[bot]`), and add secret
 `LOCK_BOT_PRIVATE_KEY` (its private key) as a Dependabot secret under Settings
 > Secrets and variables > Dependabot -- Dependabot-triggered workflow runs can
-only read Dependabot secrets, not Actions secrets. The ruleset requires signed
-commits; the API-created commit is signed by GitHub. If a human commit lands
-on one of these Dependabot PRs, Dependabot stops rebasing it; comment
-`@dependabot recreate` to recreate the PR and re-fire the workflow.
+only read Dependabot secrets, not Actions secrets. `dependabot-auto-approve.yml`
+accepts only verified commits authored by `dependabot[bot]` or by
+`LOCK_BOT_LOGIN`, so a human commit on the branch blocks auto-approval. The
+ruleset requires signed commits; the API-created commit is signed by GitHub.
+If a human commit lands on one of these Dependabot PRs, Dependabot stops
+rebasing it; comment `@dependabot recreate` to recreate the PR and re-fire the
+workflow.
 
 ## Known limitations and follow-ups
 
