@@ -219,11 +219,11 @@ curl -s localhost:8080/health   # "device": "cuda" on a GPU host, "cpu" otherwis
 Why cu132, and two cuBLAS majors: torch 2.16.0 (see `requirements.in`)
 publishes no CUDA 12 wheel; its cp314 CUDA builds are cu132 and newer, and the lock names the cu132
 index explicitly so a later torch bump cannot silently move the CUDA line (and
-the host driver floor below). ctranslate2 4.9.3 (faster-whisper's engine)
+the host driver floor below). ctranslate2 4.9.4 (faster-whisper's engine)
 is still a CUDA 12 build: it dlopens `libcublas.so.12`
 and, with a static CUDA runtime, needs **no cuDNN at all**. So the CUDA input
 file `requirements-cuda.in` adds `nvidia-cublas-cu12` (12.8.4.1, the cuBLAS
-ctranslate2's 4.8.4 through 4.9.3 wheels are built against) for ctranslate2 alone. The two
+ctranslate2's 4.8.4 through 4.9.4 wheels are built against) for ctranslate2 alone. The two
 coexist by design: different sonames (`libcublas.so.13` in
 `site-packages/nvidia/cu13/lib`, `libcublas.so.12` in
 `site-packages/nvidia/cublas/lib`). torch finds its own through the DT_RPATH
@@ -288,7 +288,7 @@ every `/align` returned 500 on amd64 (arm64's build of the library was
 unaffected).
 
 Dropping whisperx (#1016) lets faster-whisper resolve its own ctranslate2
-unconstrained by whisperx's `<4.5.0` pin; it resolves 4.9.3, whose bundled
+unconstrained by whisperx's `<4.5.0` pin; it resolves 4.9.4, whose bundled
 library already ships with the executable-stack flag clear on **both**
 arches -- verified at build time (see the Dockerfile's `patchelf
 --print-execstack` before/after log): `execstack: -` before the patch runs,
@@ -445,7 +445,7 @@ for arch in amd64 arm64; do
       --index-strategy unsafe-best-match --no-header --no-emit-index-url \
       --only-binary :all: --no-binary demucs \
       --no-binary antlr4-python3-runtime \
-      --exclude-newer 2026-12-17T22:00:00Z \
+      --exclude-newer 2026-12-18T15:00:00Z \
       requirements.in -o requirements-linux-$arch.txt"
 done
 
@@ -458,7 +458,7 @@ docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
     --index-strategy unsafe-best-match --no-header --no-emit-index-url \
     --only-binary :all: --no-binary demucs \
     --no-binary antlr4-python3-runtime \
-    --exclude-newer 2026-12-17T22:00:00Z \
+    --exclude-newer 2026-12-18T15:00:00Z \
     requirements-cuda.in -o requirements-linux-amd64-cuda.txt'
 ```
 
@@ -484,7 +484,7 @@ changing either file (same `--exclude-newer` reproducibility note applies):
 cd deploy/aligner && docker run --rm --platform linux/amd64 -v "$PWD":/w -w /w python:3.14-slim \
   bash -c 'pip install -q uv==0.9.7 && uv pip compile --generate-hashes \
     --python-version 3.14 --no-header --no-emit-index-url \
-    --exclude-newer 2026-12-17T22:00:00Z \
+    --exclude-newer 2026-12-18T15:00:00Z \
     requirements-test.in -o requirements-test.txt'
 ```
 
