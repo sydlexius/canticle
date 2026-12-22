@@ -259,3 +259,19 @@ func TestScoreCandidate_ISRCCaseInsensitive(t *testing.T) {
 		t.Errorf("ISRC comparison should be case-insensitive, score=%v", hi)
 	}
 }
+
+// Pins the seeding and tie rules of selectCandidate: the first song can win,
+// and equal scores keep the earliest candidate.
+func TestSelectCandidate_FirstAndTies(t *testing.T) {
+	for name, songs := range map[string][]apiSong{
+		"best first":            {{LyricsID: "want", DurationMS: 210000}, {LyricsID: "x", DurationMS: 216000}, {LyricsID: "y"}},
+		"tie":                   {{LyricsID: "want", DurationMS: 210000}, {LyricsID: "x", DurationMS: 210000}},
+		"all zero":              {{LyricsID: "want"}, {LyricsID: "x"}},
+		"later best then lower": {{LyricsID: "a"}, {LyricsID: "want", DurationMS: 210000}, {LyricsID: "x", DurationMS: 216000}},
+	} {
+		got, err := selectCandidate(songs, models.Track{TrackLength: 210})
+		if err != nil || got.LyricsID != "want" {
+			t.Errorf("%s: got %q %v", name, got.LyricsID, err)
+		}
+	}
+}

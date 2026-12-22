@@ -70,15 +70,15 @@ func selectCandidate(songs []apiSong, track models.Track) (apiSong, error) {
 		return apiSong{}, ErrNotFound
 	}
 
-	best := -1
-	bestScore := -1.0
-	for i, s := range songs {
+	best := songs[0]
+	bestScore := scoreCandidate(best, track)
+	for _, s := range songs[1:] {
 		score := scoreCandidate(s, track)
 		if score > bestScore {
-			best, bestScore = i, score
+			best, bestScore = s, score
 		}
 	}
-	return songs[best], nil
+	return best, nil
 }
 
 // selectByLyricsID picks the candidate whose lyrics id matches exactly, with no
