@@ -91,7 +91,10 @@ LABEL org.opencontainers.image.source="https://github.com/sydlexius/canticle" \
 # cache-busts the GHA BuildKit apk layer that kept 1.16.4-r1. Pinned on `dbus-libs`,
 # NOT the origin package `dbus`, which would add the dbus daemon to the image.
 # Raise/drop when the base index ships it by default.
-RUN apk add --no-cache bash ca-certificates "ffmpeg>=8.1.4-r0" "mbedtls3>=3.6.7-r0" "libssh>=0.12.2-r0" "openssl>=3.5.10-r0" "libxml2>=2.13.9-r5" "expat>=2.11.0-r0" "util-linux>=2.42.3-r0" "libpng>=1.6.59-r0" "zlib>=1.4-r0" "musl>=1.2.6-r3" "busybox>=1.37.0-r32" "dbus-libs>=1.16.6-r0" su-exec tzdata && \
+# busybox floor raised to 1.38.0-r13 for the 1.38.0-r9 batch (CVE-2026-38753,
+# CVE-2026-38755, CVE-2026-124747, CVE-2025-60876), all fixed by r13 per the Alpine
+# 3.25 security database. Supersedes the 1.37.0-r32 floor described above.
+RUN apk add --no-cache bash ca-certificates "ffmpeg>=8.1.4-r0" "mbedtls3>=3.6.7-r0" "libssh>=0.12.2-r0" "openssl>=3.5.10-r0" "libxml2>=2.13.9-r5" "expat>=2.11.0-r0" "util-linux>=2.42.3-r0" "libpng>=1.6.59-r0" "zlib>=1.4-r0" "musl>=1.2.6-r3" "busybox>=1.38.0-r13" "dbus-libs>=1.16.6-r0" su-exec tzdata && \
     apk upgrade --no-cache && \
     { grep -q "^mxlrcgo:" /etc/group || addgroup mxlrcgo; } && \
     { id -u mxlrcgo >/dev/null 2>&1 || adduser -u 99 -G mxlrcgo -s /bin/bash -D mxlrcgo; } && \
