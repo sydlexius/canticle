@@ -66,6 +66,7 @@ func postKeys(t *testing.T, h http.Handler, path string, form url.Values) *httpt
 // masked list page renders metadata but never the raw key and never the full
 // PBKDF2 hash.
 func TestWebhookKeysListNeverExposesSecrets(t *testing.T) {
+	t.Setenv("TZ", "") // A server zone would render data-tz-applied instead of pending.
 	km := newKeyManager()
 	created := seedKey(t, km, "lidarr-main")
 
