@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,15 +50,15 @@ const (
 // Sentinel errors returned by the Musixmatch client. Callers should use
 // errors.Is to test for these classes rather than string-matching the message.
 var (
-	// ErrUnauthorized indicates HTTP 401 from the Musixmatch API. The token
-	// may be invalid, expired, or (per observed behavior) the egress IP may
-	// be throttled. Treat as a circuit-breaker signal.
+	// ErrUnauthorized indicates a 401 from the Musixmatch API (HTTP, envelope
+	// or matcher). The token may be invalid, expired, or (per observed
+	// behavior) the egress IP may be throttled. Treat as a circuit-breaker signal.
 	ErrUnauthorized = errors.New("musixmatch: unauthorized")
-	// ErrRateLimited indicates HTTP 429 from the Musixmatch API. Treat as a
-	// circuit-breaker signal.
+	// ErrRateLimited indicates an HTTP or envelope 429 from the Musixmatch API.
+	// Treat as a circuit-breaker signal.
 	ErrRateLimited = errors.New("musixmatch: rate limited")
-	// ErrForbidden indicates HTTP 403 on a lookup: the provider (or its edge)
-	// refused the request outright, usually because the egress address is
+	// ErrForbidden indicates an HTTP or envelope 403 on a lookup: the provider
+	// (or its edge) refused the request outright, usually because the egress address is
 	// blocked (#1372). It is kept apart from ErrRateLimited and
 	// ErrUnauthorized: it is not handled as throttling or as a token rejection.
 	ErrForbidden = errors.New("musixmatch: forbidden")
@@ -675,8 +676,9 @@ func (c *Client) FindLyrics(ctx context.Context, track models.Track) (models.Son
 	return c.findLyricsOnce(ctx, track)
 }
 
-// forbiddenError is ErrForbidden carrying the generic non-200 text, so the
-// stored reason keeps the shape the failure reports already group on.
+// forbiddenError is ErrForbidden carrying its own text: the generic non-200
+// shape for an HTTP 403, so the stored reason keeps grouping as before, and a
+// body-free one for an envelope 403.
 type forbiddenError struct{ msg string }
 
 func (e forbiddenError) Error() string { return e.msg }
@@ -692,6 +694,102 @@ func errorBodyPrefix(body io.Reader) string {
 	// The byte limit can split a multi-byte rune, and a body may carry invalid
 	// bytes; drop both so the stored text is valid UTF-8.
 	return strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "")), " ")
+}
+
+var (
+	errStatusMissing = errors.New("missing")
+	errStatusInvalid = errors.New("invalid")
+)
+
+// knownSubCalls are the only macro_calls keys an error may name, in the order
+// it names them. Any other key is upstream-controlled text.
+var knownSubCalls = [...]string{
+	"matcher.track.get", "track.lyrics.get", "track.snippet.get",
+	"track.subtitles.get", "track.richsync.get", "userblob.get",
+}
+
+// statusCode reads a status_code node as an integer. Unlike fastjson's GetInt
+// it never turns an absent or non-integer value into 0.
+func statusCode(v *fastjson.Value) (int, error) {
+	if v == nil {
+		return 0, errStatusMissing
+	}
+	n, err := v.Int()
+	if err != nil {
+		// The parse error quotes the raw value, so it is not wrapped.
+		return 0, errStatusInvalid
+	}
+	return n, nil
+}
+
+// knownHint returns the envelope's hint when it is one of the two documented
+// values, and "" otherwise: any other hint is upstream-controlled text.
+func knownHint(v *fastjson.Value) string {
+	switch h := string(v.GetStringBytes("message", "header", "hint")); h {
+	case "renew", "captcha":
+		return h
+	default:
+		return ""
+	}
+}
+
+// envelopeError maps a non-200 outer envelope status the way the same HTTP
+// status is mapped, with one exception: 404 does not establish that the matcher
+// ran, so it is not a benign miss. hint comes from knownHint.
+func envelopeError(code int, hint string) error {
+	status := fmt.Sprintf("envelope status_code %d", code)
+	if hint != "" {
+		status += " (hint=" + hint + ")"
+	}
+	switch {
+	case code == http.StatusUnauthorized && hint == "renew":
+		return fmt.Errorf("%w: token renewal required", ErrTokenRenewalRequired)
+	case code == http.StatusUnauthorized:
+		return fmt.Errorf("%w: %s", ErrUnauthorized, status)
+	case code == http.StatusTooManyRequests:
+		return fmt.Errorf("%w: %s", ErrRateLimited, status)
+	case code == http.StatusForbidden:
+		return forbiddenError{msg: "musixmatch API error: " + status}
+	default:
+		return fmt.Errorf("musixmatch: %s", status)
+	}
+}
+
+// matcherStatusError describes a response with no usable matcher status. It is
+// built only from fixed words: no response value, unknown key or unknown hint, so it is
+// safe to store and groups across tracks.
+func matcherStatusError(v *fastjson.Value, outerErr, matcherErr error) error {
+	envelope := "200"
+	if outerErr != nil {
+		envelope = outerErr.Error()
+	}
+	if hint := knownHint(v); hint != "" {
+		envelope += ", hint=" + hint
+	}
+	shape, calls := "missing", []string(nil)
+	if mc := v.Get("message", "body", "macro_calls"); mc != nil {
+		shape = "non-object"
+		if obj, err := mc.Object(); err == nil {
+			shape = "object"
+			unknown := false
+			obj.Visit(func(key []byte, _ *fastjson.Value) {
+				unknown = unknown || !slices.Contains(knownSubCalls[:], string(key))
+			})
+			for _, name := range knownSubCalls {
+				if obj.Get(name) != nil {
+					calls = append(calls, name)
+				}
+			}
+			if unknown {
+				calls = append(calls, "unknown")
+			}
+		}
+	}
+	if len(calls) == 0 {
+		calls = []string{"none"}
+	}
+	return fmt.Errorf("musixmatch: matcher status %s (envelope=%s, macro_calls=%s, calls=%s)",
+		matcherErr, envelope, shape, strings.Join(calls, ","))
 }
 
 // findLyricsOnce performs a single lookup with the currently installed token.
@@ -843,11 +941,16 @@ func (c *Client) findLyricsOnce(ctx context.Context, track models.Track) (models
 	var p fastjson.Parser
 	v, err := p.Parse(string(body))
 	if err != nil {
-		return song, err
+		// The parse error quotes the response body, so it is not wrapped.
+		return song, errors.New("musixmatch: response is not valid JSON")
 	}
 
-	if v.GetInt("message", "header", "status_code") == 401 && string(v.GetStringBytes("message", "header", "hint")) == "renew" {
-		return song, fmt.Errorf("%w: token renewal required", ErrTokenRenewalRequired)
+	// The outer envelope status is decided before any sub-call is read: a
+	// failed envelope says nothing trustworthy about macro_calls (#1811). A
+	// missing or non-integer one is left to the matcher below.
+	outer, outerErr := statusCode(v.Get("message", "header", "status_code"))
+	if outerErr == nil && outer != http.StatusOK {
+		return song, envelopeError(outer, knownHint(v))
 	}
 
 	mtg := v.Get("message", "body", "macro_calls", "matcher.track.get", "message")
@@ -875,7 +978,11 @@ func (c *Client) findLyricsOnce(ctx context.Context, track models.Track) (models
 	// genuine sparse coverage reads as a credential fault.
 	trg := v.Get("message", "body", "macro_calls", "track.richsync.get", "message")
 
-	switch mtg.GetInt("header", "status_code") {
+	code, codeErr := statusCode(mtg.Get("header", "status_code"))
+	if codeErr != nil {
+		return song, matcherStatusError(v, outerErr, codeErr)
+	}
+	switch code {
 	case 200:
 		trackNode := mtg.Get("body", "track")
 		if trackNode == nil {
@@ -895,7 +1002,6 @@ func (c *Client) findLyricsOnce(ctx context.Context, track models.Track) (models
 	case 404:
 		return song, ErrNotFound
 	default:
-		code := mtg.GetInt("header", "status_code")
 		// A matcher inner status_code in the 4xx client-error range is stable:
 		// it recurs identically on a near-term retry, exactly like the
 		// already-handled 404 above, so route it through the same

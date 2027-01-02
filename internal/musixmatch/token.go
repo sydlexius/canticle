@@ -184,7 +184,8 @@ func (m *TokenMinter) Mint(ctx context.Context) (string, error) {
 	var p fastjson.Parser
 	v, err := p.ParseBytes(body)
 	if err != nil {
-		return "", fmt.Errorf("musixmatch: parse token response: %w", err)
+		// The parse error quotes the response body, which can hold the token.
+		return "", errors.New("musixmatch: token response is not valid JSON")
 	}
 	if code := v.GetInt("message", "header", "status_code"); code == http.StatusUnauthorized {
 		return "", ErrTokenMintRefused

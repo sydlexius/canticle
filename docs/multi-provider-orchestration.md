@@ -213,7 +213,7 @@ Composition across lanes:
   the current behavior where a benign miss resets the circuit ramp.
 - A rate-limit or auth error (`ErrRateLimited`, `ErrUnauthorized`,
   `ErrTokenRenewalRequired`) trips only the lane that saw it.
-- A provider refusal (HTTP 403, for example a blocked egress address) also
+- A provider refusal (403, for example a blocked egress address) also
   trips only its own lane, and is reported as refused rather than throttled
   (log line and dashboard tile, while the lane is open and while it is being
   re-probed). It is not an auth or throttle outcome. An innertube stale client
