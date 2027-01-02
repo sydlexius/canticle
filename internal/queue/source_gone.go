@@ -132,7 +132,7 @@ func (q *DBQueue) FailGoneSource(ctx context.Context, id int64, confirmAfter tim
 		if mark.Valid && mark.String <= formatTime(now.Add(-confirmAfter)) && midClaim == 0 {
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE work_queue SET status = 'done', completed_at = ?, last_error = ?, refused_waits = 0,
-                     source_gone_at = CASE WHEN outcome_type IS NOT NULL AND outcome_type NOT IN ('rejected', 'blocked')
+                     source_gone_at = CASE WHEN outcome_type IS NOT NULL AND sync_tier IS NOT NULL
                          THEN source_gone_at END
                  WHERE id = ?`, formatTime(now), UnresolvableGoneError, id); err != nil {
 				return fmt.Errorf("queue: retire gone failed id %d: %w", id, err)
@@ -193,12 +193,9 @@ func (q *DBQueue) FailGoneSource(ctx context.Context, id int64, confirmAfter tim
 // goneSourceCause is last_error on a failed row marked gone but not yet retired.
 const goneSourceCause = "source file and output directory are gone; waiting for a second sighting"
 
-// neverLanded is true of a row with no landed lyric: outcome_type is NULL
-// (never completed) or records a nothing-written outcome (rejected, blocked).
-// Plain ('unsynced') and unjudged synced lyrics have NULL sync_tier but DID
-// write a file, so sync_tier is deliberately not part of this test (CodeRabbit
-// #1815). The same classification drives the mark-keeping CASE above.
-const neverLanded = `(outcome_type IS NULL OR outcome_type IN ('rejected', 'blocked'))`
+// neverLanded is true of a row with no landed lyric: the same two columns
+// FailGoneSource keeps the mark on.
+const neverLanded = `(outcome_type IS NULL OR sync_tier IS NULL)`
 
 // dropGoneScanResultsTx removes a never-landed row's same-path scan_results.
 // Only scan_results whose file_path equals the row's source_path are deleted;
