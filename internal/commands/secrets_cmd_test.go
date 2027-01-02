@@ -429,7 +429,10 @@ func TestRunSecretsSet_StoreError(t *testing.T) {
 // subcommand default branch is also exit 2.
 func TestRunSecrets_BareSecrets(t *testing.T) {
 	// The bare command opens the default database: never the real one.
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	isolateCommandsEnv(t)
+	for _, v := range []string{"MXLRC_DOCKER", "MXLRC_MASTER_KEY", "MXLRC_SECRETS_KEY_FILE", "MXLRC_LOG_FILE"} {
+		t.Setenv(v, "")
+	}
 	var out bytes.Buffer
 	code := Run(context.Background(), []string{"secrets"}, &out, Deps{})
 	if code != 2 {

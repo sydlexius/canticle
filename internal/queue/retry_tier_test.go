@@ -148,20 +148,34 @@ func TestFailKeepsBackgroundRowsInTheirTier(t *testing.T) {
 	}
 }
 
-// A refused-result wait is a deferral: a row carrying a failure tier leaves it,
-// and one without keeps its priority.
-func TestDeferRefusedDropsFailureTier(t *testing.T) {
+// A refused-result wait leaves priority alone, and the failure that follows is
+// still held to RetryTierLimit.
+func TestDeferRefusedKeepsPriority(t *testing.T) {
 	q, dbh := tierQueue(t)
-	for from, want := range map[int]int{
-		PriorityRetry: PriorityMiss, PriorityUpgrade: PriorityMiss, PriorityScan: PriorityScan, PriorityWebhook: PriorityWebhook,
-	} {
+	for _, from := range []int{PriorityRetry, PriorityUpgrade, PriorityScan, PriorityWebhook} {
 		id := tierRow(t, q, dbh, fmt.Sprint(from), fmt.Sprintf("status = 'processing', priority = %d", from))
 		if ok, err := q.DeferRefused(context.Background(), id, time.Hour, 3, "refused"); err != nil || !ok {
 			t.Fatalf("DeferRefused = %v, %v", ok, err)
 		}
-		if got := priorityOf(t, dbh, id); got != want {
-			t.Errorf("deferred from %d: priority = %d; want %d", from, got, want)
+		if got := priorityOf(t, dbh, id); got != from {
+			t.Errorf("deferred from %d: priority = %d; want it unchanged", from, got)
 		}
+	}
+	id := tierRow(t, q, dbh, "chronic", "")
+	var got []int
+	for range RetryTierLimit + 1 {
+		got = append(got, failRow(t, q, dbh, id).Priority)
+		if _, err := dbh.Exec(`UPDATE work_queue SET status = 'processing' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := q.DeferRefused(context.Background(), id, time.Hour, 10, "refused"); err != nil || !ok {
+			t.Fatalf("DeferRefused = %v, %v", ok, err)
+		}
+		got = append(got, priorityOf(t, dbh, id))
+	}
+	want := []int{PriorityRetry, PriorityRetry, PriorityRetry, PriorityRetry, PriorityRetry, PriorityRetry, PriorityUpgrade, PriorityUpgrade}
+	if !slices.Equal(got, want) {
+		t.Errorf("priorities across fail and wait = %v; want %v", got, want)
 	}
 }
 
@@ -226,74 +240,104 @@ func TestRetryRunsAtScanPriority(t *testing.T) {
 	}
 }
 
-// With the lookahead buffer full, manual retries are all claimed next, latest
-// first, ahead of the buffered rows; a due webhook row still goes first. The
-// "cli" case retries through a queue with default settings, as `queue retry` does.
-func TestRetryJumpsTheLookaheadBuffer(t *testing.T) {
+// Manual retries with the buffer already full of background rows are claimed
+// ahead of all of them; a webhook row that is due, or comes due before the next
+// claim, still goes first. The "cli" case retries through a second queue with
+// default settings, as `queue retry` does.
+func TestRetryRunsAheadOfBufferedBackgroundRows(t *testing.T) {
+	const due, later = "2000-01-01T00:00:00Z", "2999-01-01T00:00:00Z"
 	for _, tc := range []struct {
-		name         string
-		webhook, cli bool
-	}{{name: "serve"}, {name: "cli", cli: true}, {name: "webhook-due", webhook: true}} {
+		name                                  string
+		random                                bool
+		batch                                 int
+		cli, webhookDue, webhookDueAfterRetry bool
+	}{
+		{name: "batched", random: true, batch: 5},
+		{name: "cli", random: true, batch: 5, cli: true},
+		{name: "webhook-due", random: true, batch: 5, webhookDue: true},
+		{name: "webhook-due-after-retry", random: true, batch: 5, webhookDueAfterRetry: true},
+		{name: "batching-off", random: true},
+		{name: "deterministic"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			q, dbh := tierQueue(t)
-			q.SetRandomized(true)
-			q.SetBatchSize(5)
-			for i := range 20 {
-				tierRow(t, q, dbh, fmt.Sprintf("fresh%d", i), "")
+			q.SetRandomized(tc.random)
+			q.SetBatchSize(tc.batch)
+			for i := range 4 {
+				tierRow(t, q, dbh, fmt.Sprint("error", i), "priority = -25, status = 'failed'")
+				tierRow(t, q, dbh, fmt.Sprint("upgrade", i), "priority = -50, upgrade_queued = 1")
+				tierRow(t, q, dbh, fmt.Sprint("miss", i), "priority = -100, status = 'deferred'")
 			}
-			var ids []int64
+			var retried []int64
 			for i := range 3 {
-				ids = append(ids, tierRow(t, q, dbh, fmt.Sprint("r", i), "priority = -25, status = 'failed', next_attempt_at = '2999-01-01T00:00:00Z'"))
+				retried = append(retried, tierRow(t, q, dbh, fmt.Sprint("r", i), "priority = -25, status = 'failed', next_attempt_at = '"+later+"'"))
 			}
-			if _, err := q.Dequeue(ctx); err != nil { // stamps the buffer
+			hook := tierRow(t, q, dbh, "hook", "priority = 10, next_attempt_at = '"+later+"'")
+			setHook := func(at string) {
+				if _, err := dbh.Exec(`UPDATE work_queue SET next_attempt_at = ? WHERE id = ?`, at, hook); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := q.Dequeue(ctx); err != nil { // fills the buffer when batching
 				t.Fatal(err)
 			}
-			want := []int64{ids[2], ids[1], ids[0]}
-			if tc.webhook {
-				want = append([]int64{tierRow(t, q, dbh, "hook", "priority = 10")}, want...)
+			if tc.webhookDue {
+				setHook(due)
 			}
 			retrier := q
 			if tc.cli {
 				retrier = NewDBQueue(dbh)
 			}
-			for _, id := range ids {
+			for _, id := range retried {
 				if _, err := retrier.Retry(ctx, id); err != nil {
 					t.Fatal(err)
 				}
 			}
-			var got []int64
-			for range want {
+			if tc.webhookDueAfterRetry {
+				setHook(due)
+			}
+			claim := func() int64 {
 				item, err := q.Dequeue(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				got = append(got, item.ID)
+				return item.ID
 			}
-			if !slices.Equal(got, want) {
-				t.Errorf("claim order = %v; want %v", got, want)
+			if tc.webhookDue || tc.webhookDueAfterRetry {
+				if got := claim(); got != hook {
+					t.Fatalf("first claim = %d; want the webhook row %d", got, hook)
+				}
+			}
+			got := []int64{claim(), claim(), claim()}
+			slices.Sort(got)
+			if !slices.Equal(got, retried) {
+				t.Errorf("claims = %v; want the retried rows %v", got, retried)
 			}
 		})
 	}
 }
 
-// Reopening a done row drops a retry tier left from before it completed.
-func TestReopenDoneRowDropsRetryTier(t *testing.T) {
-	q, dbh := tierQueue(t)
-	id := tierRow(t, q, dbh, "r", "status = 'done', priority = -25")
-	tx, err := dbh.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := ReopenDoneRowTx(context.Background(), tx, id, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if got := priorityOf(t, dbh, id); got != PriorityScan {
-		t.Errorf("priority = %d; want %d", got, PriorityScan)
+// Reopening a done row drops a retry or upgrade tier left from before it
+// completed, and keeps a webhook's priority.
+func TestReopenDoneRowDropsFailureTier(t *testing.T) {
+	for from, want := range map[int]int{PriorityRetry: PriorityScan, PriorityUpgrade: PriorityScan, PriorityWebhook: PriorityWebhook} {
+		q, dbh := tierQueue(t)
+		id := tierRow(t, q, dbh, "r", fmt.Sprintf("status = 'done', priority = %d", from))
+		tx, err := dbh.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := ReopenDoneRowTx(context.Background(), tx, id, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if got := priorityOf(t, dbh, id); got != want {
+			t.Errorf("reopened from %d: priority = %d; want %d", from, got, want)
+		}
 	}
 }
 
