@@ -2147,7 +2147,7 @@ func (idx *presentIndex) pool(ctx context.Context, libraryID *int64) ([]identity
 func (idx *presentIndex) libraryIDForPath(ctx context.Context, path string) (*int64, error) {
 	bestLen := -1
 	var bestID *int64
-	if err := queryRows(ctx, idx.db, `SELECT id, path FROM libraries WHERE path != ''`, nil, func(rows *sql.Rows) error {
+	if err := queryRows(ctx, idx.db, `SELECT id, path FROM libraries WHERE path != '' ORDER BY id`, nil, func(rows *sql.Rows) error {
 		var id int64
 		var root string
 		if err := rows.Scan(&id, &root); err != nil {
@@ -2156,8 +2156,12 @@ func (idx *presentIndex) libraryIDForPath(ctx context.Context, path string) (*in
 		if !underAvailableRoot(root, idx.roots) {
 			return nil // root is offline; cannot scope to it
 		}
-		if (path == root || pathutil.WithinRoot(root, path)) && len(root) > bestLen {
-			bestLen = len(root)
+		// Rank by cleaned length: WithinRoot cleans both paths, so a root
+		// stored with redundant separators (e.g. "/music/a///") must not
+		// outrank a nested root ("/music/a/b") on raw length alone.
+		cleanLen := len(filepath.Clean(root))
+		if (path == root || pathutil.WithinRoot(root, path)) && cleanLen > bestLen {
+			bestLen = cleanLen
 			idCopy := id
 			bestID = &idCopy
 		}
