@@ -1,0 +1,22 @@
+-- +goose Up
+-- +goose StatementBegin
+-- Error-retry priority tier (#1810). Fail now places a failed row in a tier of
+-- its own; this moves the rows that were already failed to where that rule puts
+-- them. Keep the CASE in step with queue.failOnce: -25 is PriorityRetry, -50 is
+-- PriorityUpgrade, 3 is RetryTierLimit.
+UPDATE work_queue
+SET priority = CASE
+        WHEN COALESCE(word_timing_state, '') = 'queued' THEN priority
+        WHEN upgrade_queued = 1 THEN -50
+        WHEN attempts <= 3 THEN -25
+        ELSE -50
+    END
+WHERE status = 'failed';
+-- +goose StatementEnd
+
+-- +goose Down
+-- +goose StatementBegin
+-- Nothing to restore: the previous priorities are not recorded, and an older
+-- build orders these values like any other priority.
+SELECT 1;
+-- +goose StatementEnd

@@ -661,7 +661,7 @@ func TestSweep_ResurrectionLandsOnPendingNotFailed(t *testing.T) {
 	// rather than vacuous (see the doc comment above).
 	farFuture := time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339)
 	if _, err := sqlDB.ExecContext(ctx,
-		`UPDATE work_queue SET attempts = 6, next_attempt_at = ? WHERE source_path = ?`,
+		`UPDATE work_queue SET attempts = 6, priority = -50, next_attempt_at = ? WHERE source_path = ?`,
 		farFuture, gone); err != nil {
 		t.Fatalf("seed backoff state: %v", err)
 	}
@@ -685,12 +685,15 @@ func TestSweep_ResurrectionLandsOnPendingNotFailed(t *testing.T) {
 	}
 
 	var status string
-	var attempts int
+	var attempts, priority int
 	var nextAttemptAt string
 	if err := sqlDB.QueryRowContext(ctx,
-		`SELECT status, attempts, next_attempt_at FROM work_queue WHERE source_path = ?`, moved,
-	).Scan(&status, &attempts, &nextAttemptAt); err != nil {
+		`SELECT status, attempts, priority, next_attempt_at FROM work_queue WHERE source_path = ?`, moved,
+	).Scan(&status, &attempts, &priority, &nextAttemptAt); err != nil {
 		t.Fatalf("read resurrected row: %v", err)
+	}
+	if priority != queue.PriorityScan {
+		t.Errorf("priority = %d, want %d: a failure tier must not carry over to unfetched work", priority, queue.PriorityScan)
 	}
 	if status != "pending" {
 		t.Errorf("status = %q, want exactly %q -- a relink is not a fetch outcome, "+

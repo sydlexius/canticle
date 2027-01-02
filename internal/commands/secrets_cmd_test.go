@@ -428,6 +428,8 @@ func TestRunSecretsSet_StoreError(t *testing.T) {
 // nested subcommand. go-arg returns a usage error (exit 2); the missing-
 // subcommand default branch is also exit 2.
 func TestRunSecrets_BareSecrets(t *testing.T) {
+	// The bare command opens the default database: never the real one.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	var out bytes.Buffer
 	code := Run(context.Background(), []string{"secrets"}, &out, Deps{})
 	if code != 2 {
