@@ -297,6 +297,10 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
 	if err != nil {
 		return WorkItem{}, err
 	}
+	revivable, undecided, err := q.planRetiredRevival(ctx, inputs)
+	if err != nil {
+		return WorkItem{}, err
+	}
 	tx, err := q.db.BeginTx(ctx, nil)
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("queue: begin enqueue tx: %w", err)
@@ -315,6 +319,18 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
 	artistKey, titleKey := IdentityKeys(inputs.Track)
 	edition, err := q.resolveEditionTx(ctx, tx, artistKey, titleKey, inputs.Track, inputs.SourcePath)
 	if err != nil {
+		return WorkItem{}, err
+	}
+
+	// A retired row that never landed a lyric is revived for a file that exists
+	// (#1720); otherwise the upsert keeps it 'done' on its dead path.
+	if err := reviveRetiredTx(ctx, tx, inputs, edition, revivable, priority, now); err != nil {
+		return WorkItem{}, err
+	}
+
+	// M2: a scan that found the file at the same path drops the gone mark and
+	// the 24 h wait on a failed row (#1720).
+	if err := clearMarkedGoneTx(ctx, tx, inputs, edition, now); err != nil {
 		return WorkItem{}, err
 	}
 
@@ -400,6 +416,14 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
                  ELSE excluded.output_paths
              END,
              scan_result_id = COALESCE(work_queue.scan_result_id, excluded.scan_result_id),
+             -- A gone sighting (#1720) speaks for the path it was made at.
+             source_gone_at = CASE
+                 WHEN work_queue.status IN ('done', 'unavailable', 'processing') THEN work_queue.source_gone_at
+                 WHEN COALESCE(work_queue.word_timing_state, '') = 'queued' THEN work_queue.source_gone_at
+                 WHEN work_queue.upgrade_queued = 1 THEN work_queue.source_gone_at
+                 WHEN excluded.source_path <> work_queue.source_path THEN NULL
+                 ELSE work_queue.source_gone_at
+             END,
              -- providers_version is deliberately absent (#825): on a stored row it
              -- names the generation the row's verdict was reached under, which only
              -- the worker's verdict write knows (TimingRecord.Generation). An
@@ -412,7 +436,7 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
                  WHEN work_queue.status = 'processing' AND work_queue.prev_status IN ('failed', 'deferred') THEN work_queue.priority
                  ELSE max(work_queue.priority, excluded.priority)
              END,
-             -- The fetch in hand may fail; failOnce then keeps this priority (#1810).
+             -- The fetch in hand may fail; failTx then keeps this priority (#1810).
              webhook_mid_claim = CASE
                  WHEN work_queue.status = 'processing' AND excluded.priority >= 10 THEN 1
                  ELSE work_queue.webhook_mid_claim
@@ -482,8 +506,14 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
 		// does for 'unavailable' (scan_results has no such state), under the
 		// owner guard every done writeback carries.
 		if inputs.FromScan && (item.Status == StatusDone || item.Status == StatusUnavailable) {
-			if _, err := tx.ExecContext(ctx, `UPDATE scan_results SET status = 'done' WHERE id = ? AND status != 'done'`+scanResultNoLiveSibling,
-				inputs.ScanResultID, item.ID); err != nil {
+			// A revival left undecided by a stat error keeps the result
+			// pending, so a later scan offers the file again (#1720).
+			settled := "done"
+			if undecided {
+				settled = "pending"
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE scan_results SET status = ?1 WHERE id = ?2 AND status != ?1`+scanResultNoLiveSibling,
+				settled, inputs.ScanResultID, item.ID); err != nil {
 				return WorkItem{}, fmt.Errorf("queue: settle scan_result %d against terminal row %d: %w", inputs.ScanResultID, item.ID, err)
 			}
 		}
@@ -1407,6 +1437,18 @@ func (q *DBQueue) failOnce(ctx context.Context, id int64, cause error) (WorkItem
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	item, err := q.failTx(ctx, tx, id, cause)
+	if err != nil {
+		return WorkItem{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return WorkItem{}, fmt.Errorf("queue: commit fail tx: %w", err)
+	}
+	return item, nil
+}
+
+// failTx is Fail's body inside the caller's transaction.
+func (q *DBQueue) failTx(ctx context.Context, tx *sql.Tx, id int64, cause error) (WorkItem, error) {
 	var attempts int
 	if err := tx.QueryRowContext(ctx,
 		`SELECT attempts FROM work_queue WHERE id = ? AND status = 'processing'`,
@@ -1471,10 +1513,6 @@ func (q *DBQueue) failOnce(ctx context.Context, id int64, cause error) (WorkItem
 		id,
 	); err != nil {
 		return WorkItem{}, fmt.Errorf("queue: fail scan_results writeback: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return WorkItem{}, fmt.Errorf("queue: commit fail tx: %w", err)
 	}
 	return item, nil
 }
@@ -1619,11 +1657,12 @@ const missLimitReachedError = "miss limit reached"
 // UnresolvableGoneError is the last_error value that marks a row retired to
 // 'done' because its source file is gone. Prune writes it for a row that carries
 // no ISRC or MBID; a row the worker settles as source-gone (#1597) carries it
-// too, whatever identity it has. The text is therefore a MATCH KEY, stored and
+// too, whatever identity it has (#1720: failed rows as well as upgrade trips). The text is therefore a MATCH KEY, stored and
 // compared by equality in several places, not a description of any one row: do
 // not reword it without a data migration. A worker-retired row keeps a non-NULL
-// source_gone_at (the first sighting); a prune-retired one has NULL, which is
-// how the resurrect statements tell them apart (outcome_type cannot: a reset
+// source_gone_at (the first sighting) only if a lyric had landed; a
+// prune-retired one, and a worker-retired one that never fetched, have NULL,
+// which is how the resurrect statements tell them apart (outcome_type cannot: a reset
 // row prune retires may still carry a stale one). Prune's retirement, a reopen
 // and a completed fetch all clear the mark, so that holds by construction.
 // Owned here (prune aliases it) so queue can recognize a retired row.
@@ -2031,6 +2070,7 @@ func (q *DBQueue) Retry(ctx context.Context, id int64) (WorkItem, error) {
              attempts = 0,
              next_attempt_at = ?,
              last_error = '',
+             source_gone_at = NULL,
              `+ClearWordRecheckQueued+`
          WHERE id = ?
            AND status = 'failed'
