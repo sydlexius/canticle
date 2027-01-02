@@ -92,14 +92,14 @@ func TestDashboard_NeverSucceededLanes(t *testing.T) {
 	}
 }
 
-// A lane opened by a provider refusal (HTTP 403) reads as refused, never as
+// A lane opened by a provider refusal (403) reads as refused, never as
 // throttled or as a token problem (#1372).
 func TestDashboard_RefusedLane(t *testing.T) {
 	health := []orchestrator.LaneState{
 		{Provider: "musixmatch", State: orchestrator.LaneStateOpen, Refused: true, EverSucceeded: true, OpenUntil: time.Now().Add(10 * time.Minute)},
 	}
 	body := getDashboard(t, laneHealthTestUI(t, threeLanes, func() []orchestrator.LaneState { return health }))
-	if want := statusSpan("failing", "Refused by the provider (HTTP 403), not throttling (retry in 10m)"); !strings.Contains(body, want) {
+	if want := statusSpan("failing", "Refused by the provider (403), not throttling (retry in 10m)"); !strings.Contains(body, want) {
 		t.Errorf("dashboard missing %q", want)
 	}
 	if strings.Contains(body, "Throttled") || strings.Contains(body, "check token") {
@@ -115,7 +115,7 @@ func TestDashboard_RefusedLaneHalfOpen(t *testing.T) {
 		{Provider: "petitlyrics", State: orchestrator.LaneStateHalfOpen, EverSucceeded: true},
 	}
 	body := getDashboard(t, laneHealthTestUI(t, threeLanes, func() []orchestrator.LaneState { return health }))
-	if want := statusSpan("failing", "Refused by the provider (HTTP 403), probing again"); !strings.Contains(body, want) {
+	if want := statusSpan("failing", "Refused by the provider (403), probing again"); !strings.Contains(body, want) {
 		t.Errorf("dashboard missing %q", want)
 	}
 	if got := strings.Count(body, statusSpan("probing", "Probing")); got != 1 {

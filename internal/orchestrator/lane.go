@@ -52,7 +52,7 @@ type Lane struct {
 	drift   *respdrift.Detector
 	onDrift func(lane, run string)
 	// refused records that the lane's last resolve was refused by its provider
-	// (HTTP 403), so lane health can tell an open or re-probing refused lane
+	// (403), so lane health can tell an open or re-probing refused lane
 	// from a throttled one (#1372). It holds until the lane's next resolve.
 	// Atomic: parallel dispatch runs lanes on their own goroutines.
 	refused atomic.Bool
@@ -172,7 +172,8 @@ func (l *Lane) notifySuccess() {
 	}
 }
 
-// IsRefusal reports a provider refusing the request itself (HTTP 403).
+// IsRefusal reports a provider refusing the request itself: an HTTP 403, or a
+// Musixmatch envelope 403 inside an HTTP 200.
 // innertube.ErrClientVersion wraps ErrForbidden but is an HTTP 400 for a stale
 // client version, not a refusal, so it is excluded first.
 func IsRefusal(err error) bool {
