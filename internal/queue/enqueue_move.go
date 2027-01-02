@@ -210,7 +210,9 @@ const (
              last_error = '', source_gone_at = NULL
          WHERE id = ? AND source_path = ? AND status = 'done' AND last_error = ?
            AND source_gone_at IS NOT NULL`
-	movePathSQL = `UPDATE work_queue SET source_path = ?, scan_result_id = COALESCE(?, scan_result_id)
+	// A move to another path drops a gone sighting made at the old one (#1720).
+	movePathSQL = `UPDATE work_queue SET source_path = ?, scan_result_id = COALESCE(?, scan_result_id),
+             source_gone_at = CASE WHEN source_path = ? THEN source_gone_at END
          WHERE id = ? AND source_path = ? AND status != 'processing'`
 )
 
@@ -267,7 +269,7 @@ func moveGoneSourceTx(ctx context.Context, tx *sql.Tx, m *goneSourceMove, inputs
 		n, _ = res.RowsAffected()
 	}
 	if n == 0 {
-		res, err := tx.ExecContext(ctx, movePathSQL, inputs.SourcePath, scanResultID, m.id, m.oldPath)
+		res, err := tx.ExecContext(ctx, movePathSQL, inputs.SourcePath, scanResultID, inputs.SourcePath, m.id, m.oldPath)
 		if err != nil {
 			return false, fmt.Errorf("queue: move row %d to its new source: %w", m.id, err)
 		}
