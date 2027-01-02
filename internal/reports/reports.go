@@ -1157,6 +1157,9 @@ type UpNextItem struct {
 	// row is normally unmarked; the flag is read so the icon shows the recorded
 	// state rather than assuming it.
 	ManualInstrumental bool
+	// ErrorRetry is true for a failed row that is not an upgrade trip, so the
+	// panel can tell a chronic retry at the upgrade priority from a trip (#1810).
+	ErrorRetry bool
 	// CreatedAt is when the row entered the queue (work_queue.created_at). Zero
 	// only if the stored value is unparsable, which the schema default prevents.
 	CreatedAt time.Time
@@ -1184,7 +1187,8 @@ func (r *Repo) UpNext(ctx context.Context, limit int) ([]UpNextItem, error) {
 	}
 	now := time.Now().UTC().Format(timeFormat)
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, artist, title, album, priority, created_at, manual_instrumental_at IS NOT NULL
+		`SELECT id, artist, title, album, priority, created_at, manual_instrumental_at IS NOT NULL,
+                status = 'failed' AND upgrade_queued = 0
          FROM work_queue
          WHERE batch_seq IS NOT NULL
            AND status IN ('pending', 'failed', 'deferred')
@@ -1204,7 +1208,7 @@ func (r *Repo) UpNext(ctx context.Context, limit int) ([]UpNextItem, error) {
 			it        UpNextItem
 			createdAt sql.NullString
 		)
-		if err := rows.Scan(&it.ID, &it.Artist, &it.Title, &it.Album, &it.Priority, &createdAt, &it.ManualInstrumental); err != nil {
+		if err := rows.Scan(&it.ID, &it.Artist, &it.Title, &it.Album, &it.Priority, &createdAt, &it.ManualInstrumental, &it.ErrorRetry); err != nil {
 			return nil, fmt.Errorf("reports: scan up next: %w", err)
 		}
 		if createdAt.Valid && createdAt.String != "" {
