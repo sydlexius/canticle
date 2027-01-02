@@ -294,6 +294,10 @@ func (q *fakeQueue) SettleGoneUpgradeTrip(_ context.Context, _ int64, _ time.Dur
 	return queue.GoneNotTrip, nil
 }
 
+func (q *fakeQueue) FailGoneSource(_ context.Context, _ int64, _ time.Duration) (queue.GoneOutcome, error) {
+	return queue.GoneNotTrip, nil
+}
+
 func (q *fakeQueue) ClearSourceGone(context.Context, int64) error { return nil }
 
 // instrumentalStamp captures one SetInstrumentalResult call so tests can

@@ -57,6 +57,9 @@ type Queue interface {
 	// gone: the first sighting marks it and settles the trip as an answered miss,
 	// a later one (mark older than confirmAfter) retires the row (#1597).
 	SettleGoneUpgradeTrip(ctx context.Context, id int64, confirmAfter time.Duration) (queue.GoneOutcome, error)
+	// FailGoneSource is the same for an ordinary claim: the first sighting fails
+	// the row and marks it, a later one retires it (#1720).
+	FailGoneSource(ctx context.Context, id int64, confirmAfter time.Duration) (queue.GoneOutcome, error)
 	// ClearSourceGone drops a pending source-gone sighting (the file is back).
 	ClearSourceGone(ctx context.Context, id int64) error
 	// SetInstrumentalResult stamps the audio-detection outcome and telemetry onto
@@ -1556,11 +1559,11 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 	// into the ordinary backoff, a cheap hourly check rather than an hourly fetch.
 	var preOK bool
 	if item, preOK = w.preflightOutputs(ctx, item); !preOK {
-		// An upgrade trip whose source is also provably gone is not failed into
-		// the same-row retry loop: it settles with a sighting mark and a later
-		// trip retires it (#1597). Ordinary claims keep the fail below (#1430).
-		if item.UpgradeQueued && w.healer != nil {
-			if handled, err := w.settleGoneTrip(ctx, item); handled {
+		// A row whose source is also provably gone is not failed into the
+		// hourly retry loop: it is marked, and a later sighting retires it
+		// (#1597 upgrade trips, #1720 ordinary claims).
+		if w.healer != nil {
+			if handled, err := w.settleGone(ctx, item); handled {
 				return err
 			}
 		}
@@ -1568,7 +1571,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 		slog.Warn("worker: no output directory exists; failing without a fetch", "id", item.ID, "entries", len(outputPaths(item.Inputs)))
 		return w.fail(ctx, item, err)
 	}
-	if preOK && item.UpgradeQueued && w.healer != nil {
+	if w.healer != nil {
 		// The output directory is back, so the source is not gone: drop any
 		// pending sighting so the two-sighting count starts over (#1597).
 		w.clearGoneMark(ctx, item)
@@ -3236,19 +3239,20 @@ func (w *Worker) preflightOutputs(ctx context.Context, item queue.WorkItem) (_ q
 	return item, true
 }
 
-// goneConfirmAfter is how old an upgrade trip's source-gone mark must be before
-// a later trip that finds the source gone again retires the row (#1597). Trips
-// are at least a week apart under the sweep hold, so this is a floor against a
-// tight rescan loop, not the real spacing.
+// goneConfirmAfter is how old a row's source-gone mark must be before a later
+// claim that finds the source gone again retires the row (#1597, #1720). A
+// failed row is rescheduled by exactly this; upgrade trips are at least a week
+// apart under the sweep hold.
 const goneConfirmAfter = 24 * time.Hour
 
-// settleGoneTrip handles an upgrade trip whose output directories are all
-// missing. It asks prune's authority (OutputHealer.SourceStateOf: a fresh root
+// settleGone handles a row whose output directories are all missing. It asks prune's authority (OutputHealer.SourceStateOf: a fresh root
 // probe, resolved symlink roots, an intact subtree) whether the source is gone.
 // handled=false means the caller fails the row as before; a source found
-// present also drops any pending mark. Gone settles the trip through
-// SettleGoneUpgradeTrip: the first sighting marks it, a later one retires it.
-func (w *Worker) settleGoneTrip(ctx context.Context, item queue.WorkItem) (handled bool, _ error) {
+// present also drops any pending mark. Gone goes to SettleGoneUpgradeTrip or
+// FailGoneSource: the first sighting marks the row, a later one retires it.
+// Neither touches consecutiveFailures: a missing file says nothing about a
+// provider, and that backoff pauses the whole queue.
+func (w *Worker) settleGone(ctx context.Context, item queue.WorkItem) (handled bool, _ error) {
 	state, err := w.healer.SourceStateOf(context.WithoutCancel(ctx), item.Inputs.SourcePath)
 	if err != nil {
 		slog.Warn("worker: could not check whether the source file is gone", "id", item.ID, "error", err)
@@ -3262,17 +3266,21 @@ func (w *Worker) settleGoneTrip(ctx context.Context, item queue.WorkItem) (handl
 	default:
 		return false, nil
 	}
-	out, err := w.queue.SettleGoneUpgradeTrip(context.WithoutCancel(ctx), item.ID, goneConfirmAfter)
+	settle := w.queue.FailGoneSource
+	if item.UpgradeQueued {
+		settle = w.queue.SettleGoneUpgradeTrip
+	}
+	out, err := settle(context.WithoutCancel(ctx), item.ID, goneConfirmAfter)
 	if err != nil {
 		return true, w.fail(ctx, item, fmt.Errorf("worker: settle item %d with source gone: %w", item.ID, err))
 	}
 	switch out {
 	case queue.GoneRetired:
-		slog.Warn("worker: source file stayed gone across upgrade trips; retired the row without a fetch", "id", item.ID)
+		slog.Warn("worker: source file stayed gone across two sightings; retired the row without a fetch", "id", item.ID)
 	case queue.GoneMarked:
-		slog.Warn("worker: source file and output directory are gone; settled the upgrade trip and marked the row", "id", item.ID)
+		slog.Warn("worker: source file and output directory are gone; marked the row for a second sighting", "id", item.ID)
 	case queue.GoneNotTrip:
-		slog.Debug("worker: row was no longer a processing upgrade trip when its gone source was settled; nothing changed", "id", item.ID)
+		slog.Debug("worker: row moved on before its gone source was settled; nothing changed", "id", item.ID)
 	}
 	w.lastItemContactedProvider = false // no provider request: no pacing wait
 	return true, nil

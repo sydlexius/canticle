@@ -101,7 +101,21 @@ func (w *Worker) titleRuleGate(ctx context.Context, item queue.WorkItem, track m
 	w.lastItemContactedProvider = false
 	var preOK bool
 	if item, preOK = w.preflightOutputs(ctx, item); !preOK {
+		// M1: a gone source retires through the two-sighting path like any
+		// other claim; failing directly would feed the backoff forever (#1720).
+		if w.healer != nil {
+			if handled, err := w.settleGone(ctx, item); handled {
+				return true, err
+			}
+		}
 		return true, w.fail(ctx, item, fmt.Errorf("worker: item %d output: %w", item.ID, lyrics.ErrOutputDirMissing))
+	}
+	// Copilot #1816: a successful preflight means the output directory is
+	// back, so any pending gone sighting is stale. RunOnce clears the mark
+	// on its own preflight success; this gate has its own preflight call and
+	// must clear too, or a later disappearance retires on the old sighting.
+	if w.healer != nil {
+		w.clearGoneMark(ctx, item)
 	}
 	return true, w.completeTitleInstrumental(ctx, item, track, guarded)
 }
