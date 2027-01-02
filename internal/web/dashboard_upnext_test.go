@@ -129,7 +129,7 @@ func TestHandleDashboard_UpNextPanel(t *testing.T) {
 	sqlDB := openReportsTestDB(t)
 	// Stamped out of insertion order to prove ordering is by batch_seq.
 	insertBuffered(t, sqlDB, "Test Artist 3", "Track Gamma", "Album Three", "pending", 0, 3)
-	insertBuffered(t, sqlDB, "Test Artist 1", "Track Alpha", "Album One", "failed", -100, 1)
+	insertBuffered(t, sqlDB, "Test Artist 1", "Track Alpha", "Album One", "deferred", -100, 1)
 	insertBuffered(t, sqlDB, "Test Artist 2", "Track Beta", "Album Two", "deferred", 0, 2)
 	insertBuffered(t, sqlDB, "Test Artist 4", "Track Delta", "Album Four", "pending", -50, 4)  // upgrade trip (#1151)
 	insertBuffered(t, sqlDB, "Test Artist 5", "Track Epsilon", "Album Five", "failed", -50, 5) // chronic error retry (#1810)
@@ -184,21 +184,18 @@ func TestHandleDashboard_UpNextPanel(t *testing.T) {
 	if iSources >= iUpNext || iUpNext >= iRecent {
 		t.Errorf("Up Next misplaced: sources=%d upnext=%d recent=%d", iSources, iUpNext, iRecent)
 	}
-	// The miss-tier badge renders for the deferred benign-miss row.
-	if !strings.Contains(body, "mx-upnext-tier-miss") {
-		t.Error("dashboard missing miss-tier badge class")
-	}
-	// A failed row at the upgrade priority is labeled a retry, not a trip (#1810).
-	if !strings.Contains(body, `mx-upnext-tier mx-upnext-tier-miss">retry<`) {
-		t.Errorf("dashboard missing error-retry badge; body has: %s", excerptAround(body, "Track Epsilon"))
-	}
-	// A failed upgrade trip is still a trip, not an error retry (#1810).
-	if !strings.Contains(body, `Track Zeta</td><td><span class="mx-upnext-tier mx-upnext-tier-upgrade">upgrade<`) {
-		t.Errorf("failed upgrade trip not labeled upgrade; body has: %s", excerptAround(body, "Track Zeta"))
-	}
-	// The upgrade-trip row gets its own badge, not the fresh fallback (#1151).
-	if !strings.Contains(body, `mx-upnext-tier mx-upnext-tier-upgrade">upgrade<`) {
-		t.Errorf("dashboard missing upgrade-tier badge; body has: %s", excerptAround(body, "Track Delta"))
+	// Each badge is matched inside its own row: miss and retry share a class, so a
+	// page-wide match could pass on the wrong row (#1151, #1810).
+	for _, tc := range []struct{ title, class, label string }{
+		{"Track Alpha", "miss", "miss"},
+		{"Track Delta", "upgrade", "upgrade"},
+		{"Track Epsilon", "miss", "retry"},   // failed at the upgrade priority
+		{"Track Zeta", "upgrade", "upgrade"}, // a failed upgrade trip is still a trip
+	} {
+		want := tc.title + `</td><td><span class="mx-upnext-tier mx-upnext-tier-` + tc.class + `">` + tc.label + `<`
+		if !strings.Contains(body, want) {
+			t.Errorf("%s not labeled %s; body has: %s", tc.title, tc.label, excerptAround(body, tc.title))
+		}
 	}
 }
 
