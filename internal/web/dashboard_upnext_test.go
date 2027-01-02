@@ -17,18 +17,23 @@ import (
 func TestTierLabel(t *testing.T) {
 	// PriorityMiss=-100 -> miss; PriorityUpgrade=-50 -> upgrade; PriorityScan=0 and PriorityWebhook=10 -> fresh.
 	tests := []struct {
-		priority int
-		want     string
+		priority   int
+		errorRetry bool
+		want       string
 	}{
-		{-100, "miss"},
-		{-50, "upgrade"},
-		{-1, "miss"},
-		{0, "fresh"},
-		{10, "fresh"},
+		{-100, false, "miss"},
+		{-50, false, "upgrade"},
+		{-50, true, "retry"},
+		{-25, true, "retry"},
+		{-25, false, "retry"},
+		{-100, true, "retry"},
+		{-1, false, "miss"},
+		{0, false, "fresh"},
+		{10, true, "fresh"},
 	}
 	for _, tc := range tests {
-		if got := tierLabel(tc.priority); got != tc.want {
-			t.Errorf("tierLabel(%d) = %q, want %q", tc.priority, got, tc.want)
+		if got := tierLabel(tc.priority, tc.errorRetry); got != tc.want {
+			t.Errorf("tierLabel(%d, %v) = %q, want %q", tc.priority, tc.errorRetry, got, tc.want)
 		}
 	}
 }
@@ -126,7 +131,12 @@ func TestHandleDashboard_UpNextPanel(t *testing.T) {
 	insertBuffered(t, sqlDB, "Test Artist 3", "Track Gamma", "Album Three", "pending", 0, 3)
 	insertBuffered(t, sqlDB, "Test Artist 1", "Track Alpha", "Album One", "failed", -100, 1)
 	insertBuffered(t, sqlDB, "Test Artist 2", "Track Beta", "Album Two", "deferred", 0, 2)
-	insertBuffered(t, sqlDB, "Test Artist 4", "Track Delta", "Album Four", "pending", -50, 4) // upgrade trip (#1151)
+	insertBuffered(t, sqlDB, "Test Artist 4", "Track Delta", "Album Four", "pending", -50, 4)  // upgrade trip (#1151)
+	insertBuffered(t, sqlDB, "Test Artist 5", "Track Epsilon", "Album Five", "failed", -50, 5) // chronic error retry (#1810)
+	insertBuffered(t, sqlDB, "Test Artist 6", "Track Zeta", "Album Six", "failed", -50, 6)     // failed upgrade trip
+	if _, err := sqlDB.Exec(`UPDATE work_queue SET upgrade_queued = 1 WHERE title = 'Track Zeta'`); err != nil {
+		t.Fatal(err)
+	}
 
 	mux := newReportsUIServer(t, sqlDB)
 	req := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
@@ -141,7 +151,7 @@ func TestHandleDashboard_UpNextPanel(t *testing.T) {
 	if !strings.Contains(body, "Up Next") {
 		t.Error("dashboard missing Up Next heading")
 	}
-	if !strings.Contains(body, "4 buffered of 4 eligible") {
+	if !strings.Contains(body, "6 buffered of 6 eligible") {
 		t.Errorf("dashboard missing buffered/eligible header; body has: %s", excerptAround(body, "buffered"))
 	}
 	// Nothing claimed: the table keeps its upcoming-only label and tooltip.
@@ -177,6 +187,14 @@ func TestHandleDashboard_UpNextPanel(t *testing.T) {
 	// The miss-tier badge renders for the deferred benign-miss row.
 	if !strings.Contains(body, "mx-upnext-tier-miss") {
 		t.Error("dashboard missing miss-tier badge class")
+	}
+	// A failed row at the upgrade priority is labeled a retry, not a trip (#1810).
+	if !strings.Contains(body, `mx-upnext-tier mx-upnext-tier-miss">retry<`) {
+		t.Errorf("dashboard missing error-retry badge; body has: %s", excerptAround(body, "Track Epsilon"))
+	}
+	// A failed upgrade trip is still a trip, not an error retry (#1810).
+	if !strings.Contains(body, `Track Zeta</td><td><span class="mx-upnext-tier mx-upnext-tier-upgrade">upgrade<`) {
+		t.Errorf("failed upgrade trip not labeled upgrade; body has: %s", excerptAround(body, "Track Zeta"))
 	}
 	// The upgrade-trip row gets its own badge, not the fresh fallback (#1151).
 	if !strings.Contains(body, `mx-upnext-tier mx-upnext-tier-upgrade">upgrade<`) {

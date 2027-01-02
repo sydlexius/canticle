@@ -75,7 +75,7 @@ type UpNextRow struct {
 	Artist string
 	Title  string
 	Album  string
-	// Tier is the priority-tier label ("miss" or "fresh").
+	// Tier is the priority-tier label ("fresh", "retry", "upgrade" or "miss").
 	Tier string
 	// Waited is the compact single-unit age of the item (e.g. "2m", "6d").
 	Waited string

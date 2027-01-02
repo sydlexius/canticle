@@ -226,7 +226,7 @@ func buildUpNextRows(items []reports.UpNextItem, now time.Time) []templates.UpNe
 			Artist:   it.Artist,
 			Title:    it.Title,
 			Album:    it.Album,
-			Tier:     tierLabel(it.Priority),
+			Tier:     tierLabel(it.Priority, it.ErrorRetry),
 			Waited:   formatWaited(it.CreatedAt, now),
 		})
 	}
@@ -278,12 +278,17 @@ func groupThousands(n int64) string {
 	return neg + string(b)
 }
 
-// tierLabel maps a raw work_queue.priority to the panel's tier label. Negative
-// priorities are the deferred benign-miss tier (queue.PriorityMiss = -100),
-// except exactly queue.PriorityUpgrade (-50), the upgrade-sweep tier, which has
-// its own label; everything at or above the scan baseline (0) reads as "fresh".
-// Kept in the handler so relabeling never touches the query or template.
-func tierLabel(priority int) string {
+// tierLabel maps a raw work_queue.priority to the panel's tier label. An error
+// retry is queue.PriorityRetry (-25), or a failed non-upgrade row at any
+// negative priority (a chronic one sits at the upgrade priority, #1810). Of the
+// other negative priorities, queue.PriorityUpgrade (-50) is the upgrade-sweep
+// tier and the rest are deferred misses; everything at or above the scan
+// baseline (0) reads as "fresh". Kept in the handler so relabeling never
+// touches the template.
+func tierLabel(priority int, errorRetry bool) string {
+	if priority == queue.PriorityRetry || (errorRetry && priority < 0) {
+		return "retry"
+	}
 	if priority == queue.PriorityUpgrade {
 		return "upgrade"
 	}
