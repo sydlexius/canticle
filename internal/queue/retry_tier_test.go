@@ -103,7 +103,7 @@ func TestFailRetryTierLimit(t *testing.T) {
 	for _, from := range []int{PriorityScan, PriorityWebhook, PriorityMiss} {
 		t.Run(fmt.Sprint(from), func(t *testing.T) {
 			q, dbh := tierQueue(t)
-			q.SetRandomized(false) // the trip shares the tier; oldest first here
+			q.SetRandomized(false) // the trip shares the tier; longest due first here
 			id := tierRow(t, q, dbh, "r", fmt.Sprintf("priority = %d", from))
 			var got []int
 			for range 5 {
@@ -194,27 +194,89 @@ func TestEnqueueFailedRowPriority(t *testing.T) {
 	}
 }
 
-// A scan enqueue landing while a retry is claimed must not lift it: a release
-// returns it to 'failed' with that priority.
+// A scan enqueue landing while a retry, or a retry parked by a refused wait, is
+// claimed must not lift it: a release or another wait keeps that priority.
 func TestEnqueueClaimedRetryKeepsTier(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, status string
+		priority     int
+	}{
+		{"failed", "failed", PriorityRetry},
+		{"parked retry", "deferred", PriorityRetry},
+		{"parked chronic", "deferred", PriorityUpgrade},
+		{"miss", "deferred", PriorityMiss},
+	} {
+		for _, settle := range []string{"release", "refused wait"} {
+			t.Run(tc.name+"/"+settle, func(t *testing.T) {
+				q, dbh := tierQueue(t)
+				id := tierRow(t, q, dbh, "r", fmt.Sprintf("status = '%s', priority = %d", tc.status, tc.priority))
+				if _, err := q.Dequeue(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := q.Enqueue(ctx, tierInputs("r"), PriorityScan); err != nil {
+					t.Fatal(err)
+				}
+				if settle == "release" {
+					if err := q.Release(ctx, id); err != nil {
+						t.Fatal(err)
+					}
+				} else if ok, err := q.DeferRefused(ctx, id, time.Hour, 3, "refused"); err != nil || !ok {
+					t.Fatalf("DeferRefused = %v, %v", ok, err)
+				}
+				if got := priorityOf(t, dbh, id); got != tc.priority {
+					t.Errorf("priority = %d; want %d", got, tc.priority)
+				}
+			})
+		}
+	}
+}
+
+// In deterministic order an old row that fails every time it comes due takes
+// turns with newer trips instead of starving them; fresh work stays first in,
+// first out whatever its due time.
+func TestDeterministicOrderDoesNotStarveUpgrades(t *testing.T) {
+	ctx := context.Background()
+	q, dbh := tierQueue(t)
+	q.SetRandomized(false)
+	now := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	q.now = func() time.Time { return now }
+	chronic := tierRow(t, q, dbh, "chronic", "status = 'failed', priority = -50, attempts = 10, created_at = '2000-01-01T00:00:00Z'")
+	trip := tierRow(t, q, dbh, "trip", "priority = -50, upgrade_queued = 1")
+	var got []int64
+	for range 2 {
+		item, err := q.Dequeue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, item.ID)
+		if _, err := q.Fail(ctx, item.ID, errors.New("boom")); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(q.maxBackoff) // the worker pauses as long as the row does
+	}
+	if want := []int64{chronic, trip}; !slices.Equal(got, want) {
+		t.Errorf("claim order = %v; want %v", got, want)
+	}
+
+	older := tierRow(t, q, dbh, "older", "created_at = '2001-01-01T00:00:00Z'")
+	tierRow(t, q, dbh, "newer", "created_at = '2002-01-01T00:00:00Z', next_attempt_at = '2000-01-01T00:00:00Z'")
+	if item, err := q.Dequeue(ctx); err != nil || item.ID != older {
+		t.Errorf("fresh claim = %d, %v; want the older row %d", item.ID, err, older)
+	}
+}
+
+// A manual retry keeps a priority a webhook gave the failed row.
+func TestRetryKeepsWebhookPriority(t *testing.T) {
 	ctx := context.Background()
 	q, dbh := tierQueue(t)
 	id := tierRow(t, q, dbh, "r", "")
 	failRow(t, q, dbh, id)
-	if _, err := dbh.Exec(`UPDATE work_queue SET next_attempt_at = '2000-01-01T00:00:00Z' WHERE id = ?`, id); err != nil {
+	if _, err := q.Enqueue(ctx, tierInputs("r"), PriorityWebhook); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.Dequeue(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.Enqueue(ctx, tierInputs("r"), PriorityScan); err != nil {
-		t.Fatal(err)
-	}
-	if err := q.Release(ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	if got := priorityOf(t, dbh, id); got != PriorityRetry {
-		t.Errorf("priority = %d; want %d", got, PriorityRetry)
+	if item, err := q.Retry(ctx, id); err != nil || item.Priority != PriorityWebhook {
+		t.Errorf("Retry priority = %d, %v; want %d", item.Priority, err, PriorityWebhook)
 	}
 }
 

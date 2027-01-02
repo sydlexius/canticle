@@ -6,7 +6,7 @@ import (
 )
 
 // Migration 076 (#1810) moves failed rows to the tier Fail would give them, and
-// touches no other row.
+// leaves every other row, and a failed row at webhook priority, alone.
 func TestMigration076MovesFailedRows(t *testing.T) {
 	ctx := context.Background()
 	dbh, provider := openAtVersionAppPragmas(t, 75)
@@ -24,6 +24,8 @@ func TestMigration076MovesFailedRows(t *testing.T) {
 		{6, "deferred", "", -100, 1, 0, -100},
 		{7, "pending", "", 0, 0, 0, 0},
 		{8, "done", "", -100, 2, 0, -100},
+		{9, "failed", "", 10, 1, 0, 10},
+		{10, "failed", "", 10, 4, 1, 10},
 	}
 	for _, r := range rows {
 		if _, err := dbh.ExecContext(ctx, `INSERT INTO work_queue (id, artist, title, artist_key, title_key, status, priority, attempts, upgrade_queued, word_timing_state)

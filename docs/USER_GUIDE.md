@@ -13,7 +13,7 @@ The server listens on `MXLRC_SERVER_ADDR` when `--listen` is not provided. Confi
 
 Webhook events are enqueued at high priority. If a webhook arrives for an artist/title that previously failed and is waiting out a retry backoff, the high-priority enqueue resets its retry timer so it becomes eligible immediately, jumping the queue. Scan-enqueued duplicates keep their existing backoff, so bulk scan traffic stays rate-limit protected. The worker's circuit breaker still pauses dequeuing globally when the upstream API signals rate limiting.
 
-The queue is worked in tiers: webhook work first, then scan and watcher work, then error retries, then upgrade re-fetches, then deferred misses. A failed item's first 3 retries run in the error-retry tier; after that it shares the upgrade tier, so an item that keeps failing cannot run back to back. A scan of a failed item leaves its tier alone, while a webhook or a manual `queue retry` moves it ahead.
+The queue is worked in tiers: webhook work first, then scan and watcher work, then error retries, then upgrade re-fetches, then deferred misses. A failed item's first 3 retries run in the error-retry tier; after that it shares the upgrade tier, so an item that keeps failing cannot run back to back. A scan of a failed item leaves its tier alone, while a webhook or a manual `queue retry` moves it ahead. A manual retry never lowers an item a webhook has already raised.
 
 ### Lidarr rename hook
 

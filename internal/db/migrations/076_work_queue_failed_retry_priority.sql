@@ -3,7 +3,9 @@
 -- Error-retry priority tier (#1810). Fail now places a failed row in a tier of
 -- its own; this moves the rows that were already failed to where that rule puts
 -- them. Keep the CASE in step with queue.failOnce: -25 is PriorityRetry, -50 is
--- PriorityUpgrade, 3 is RetryTierLimit.
+-- PriorityUpgrade, 3 is RetryTierLimit. Rows at 10 (PriorityWebhook) or above are
+-- left alone: a webhook may have asked for the row again since it failed, and its
+-- next failure puts it in the retry tier.
 UPDATE work_queue
 SET priority = CASE
         WHEN COALESCE(word_timing_state, '') = 'queued' THEN priority
@@ -11,7 +13,7 @@ SET priority = CASE
         WHEN attempts <= 3 THEN -25
         ELSE -50
     END
-WHERE status = 'failed';
+WHERE status = 'failed' AND priority < 10;
 -- +goose StatementEnd
 
 -- +goose Down

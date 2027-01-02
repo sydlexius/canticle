@@ -408,8 +408,8 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
                  WHEN excluded.priority >= 10 THEN excluded.priority           -- PriorityWebhook always wins
                  WHEN work_queue.status = 'deferred' THEN work_queue.priority  -- preserve miss deprioritization
                  WHEN work_queue.status = 'failed' THEN work_queue.priority    -- preserve the retry tier
-                 -- A claimed retry too: a release puts it back to 'failed'.
-                 WHEN work_queue.status = 'processing' AND work_queue.prev_status = 'failed' THEN work_queue.priority
+                 -- A claimed retry or deferral too: a release puts it back.
+                 WHEN work_queue.status = 'processing' AND work_queue.prev_status IN ('failed', 'deferred') THEN work_queue.priority
                  ELSE max(work_queue.priority, excluded.priority)
              END,
              status = CASE
@@ -525,7 +525,10 @@ const dequeueRandomizedSQL = `UPDATE work_queue
          RETURNING ` + workQueueColumns
 
 // dequeueDeterministicSQL claims the next ready item in stable FIFO order within
-// a priority tier (created_at, then id). Clears batch_seq for the same reason as
+// a priority tier (created_at, then id). The background tiers (negative priority)
+// take the row that has been due longest first, so an old row that keeps failing
+// goes behind the work already waiting instead of being claimed every time it
+// comes due (#1810). Clears batch_seq for the same reason as
 // dequeueRandomizedSQL (#999).
 const dequeueDeterministicSQL = `UPDATE work_queue
          SET status = 'processing',
@@ -538,7 +541,9 @@ const dequeueDeterministicSQL = `UPDATE work_queue
              FROM work_queue
              WHERE status IN ('pending', 'failed', 'deferred')
                AND next_attempt_at <= ?
-             ORDER BY priority DESC, created_at ASC, id ASC
+             ORDER BY priority DESC,
+                      CASE WHEN priority < 0 THEN next_attempt_at END ASC,
+                      created_at ASC, id ASC
              LIMIT 1
          )
          RETURNING ` + workQueueColumns
@@ -1992,8 +1997,9 @@ func (q *DBQueue) List(ctx context.Context, filter ListFilter) (items []WorkItem
 
 // Retry resets a failed work item back to pending so the worker picks it up on
 // the next dequeue. attempts is reset to zero, last_error is cleared, and
-// next_attempt_at is set to now. The row returns to PriorityScan: an operator
-// asked for it, so it does not wait in a background tier (#1810). The lookahead
+// next_attempt_at is set to now. The row is raised to PriorityScan: an operator
+// asked for it, so it does not wait in a background tier (#1810). A row a webhook
+// has already raised to PriorityWebhook stays there. The lookahead
 // buffer is cleared, as a webhook enqueue clears it, so the next Dequeue redraws
 // by priority and the row is drawn with the scan work, behind webhook rows and
 // ahead of error retries, upgrade trips and misses. Retry returns
@@ -2010,7 +2016,7 @@ func (q *DBQueue) Retry(ctx context.Context, id int64) (WorkItem, error) {
 	row := tx.QueryRowContext(ctx,
 		`UPDATE work_queue
          SET status = 'pending',
-             priority = ?,
+             priority = max(priority, ?),
              attempts = 0,
              next_attempt_at = ?,
              last_error = '',
