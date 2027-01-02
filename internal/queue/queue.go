@@ -275,7 +275,9 @@ func (q *DBQueue) SetProvidersVersion(v int) {
 //   - A scan-priority (< PriorityWebhook) enqueue preserves the stored priority
 //     when the row is deferred so that PriorityMiss deprioritization survives
 //     bulk library scans and the deferred row stays behind fresh work.
-//   - For all other states (pending, failed) the higher of the two priorities wins.
+//   - A scan-priority enqueue likewise preserves a failed row's retry tier
+//     (#1810), so a rescan cannot lift a failing row to scan priority.
+//   - For all other states the higher of the two priorities wins.
 func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority int) (WorkItem, error) {
 	now := formatTime(q.now())
 	outputPaths, err := marshalOutputPaths(inputs)
@@ -405,7 +407,15 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
              priority = CASE
                  WHEN excluded.priority >= 10 THEN excluded.priority           -- PriorityWebhook always wins
                  WHEN work_queue.status = 'deferred' THEN work_queue.priority  -- preserve miss deprioritization
+                 WHEN work_queue.status = 'failed' THEN work_queue.priority    -- preserve the retry tier
+                 -- A claimed retry or deferral too: a release puts it back.
+                 WHEN work_queue.status = 'processing' AND work_queue.prev_status IN ('failed', 'deferred') THEN work_queue.priority
                  ELSE max(work_queue.priority, excluded.priority)
+             END,
+             -- The fetch in hand may fail; failOnce then keeps this priority (#1810).
+             webhook_mid_claim = CASE
+                 WHEN work_queue.status = 'processing' AND excluded.priority >= 10 THEN 1
+                 ELSE work_queue.webhook_mid_claim
              END,
              status = CASE
                  -- 'unavailable' is terminal like 'done' (#477): a collision must not
@@ -485,9 +495,7 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
 	// Harmless when batching is off (no rows carry batch_seq) and a no-op when the
 	// buffer is already empty. Worst-case added latency is a single dequeue.
 	if priority >= PriorityWebhook {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE work_queue SET batch_seq = NULL WHERE batch_seq IS NOT NULL`,
-		); err != nil {
+		if _, err := tx.ExecContext(ctx, clearBatchBufferSQL); err != nil {
 			return WorkItem{}, fmt.Errorf("queue: clear batch buffer on webhook enqueue: %w", err)
 		}
 	}
@@ -510,6 +518,7 @@ const dequeueRandomizedSQL = `UPDATE work_queue
              prev_status = status,
              claimed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
              adopted_at = NULL,
+             webhook_mid_claim = 0,
              batch_seq = NULL
          WHERE id = (
              SELECT id
@@ -522,23 +531,33 @@ const dequeueRandomizedSQL = `UPDATE work_queue
          RETURNING ` + workQueueColumns
 
 // dequeueDeterministicSQL claims the next ready item in stable FIFO order within
-// a priority tier (created_at, then id). Clears batch_seq for the same reason as
+// a priority tier (created_at, then id). The background tiers (negative priority)
+// take the row that has been due longest first, so an old row that keeps failing
+// goes behind the work already waiting instead of being claimed every time it
+// comes due (#1810). Clears batch_seq for the same reason as
 // dequeueRandomizedSQL (#999).
 const dequeueDeterministicSQL = `UPDATE work_queue
          SET status = 'processing',
              prev_status = status,
              claimed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
              adopted_at = NULL,
+             webhook_mid_claim = 0,
              batch_seq = NULL
          WHERE id = (
              SELECT id
              FROM work_queue
              WHERE status IN ('pending', 'failed', 'deferred')
                AND next_attempt_at <= ?
-             ORDER BY priority DESC, created_at ASC, id ASC
+             ORDER BY priority DESC,
+                      CASE WHEN priority < 0 THEN next_attempt_at END ASC,
+                      created_at ASC, id ASC
              LIMIT 1
          )
          RETURNING ` + workQueueColumns
+
+// clearBatchBufferSQL empties the lookahead buffer so the next Dequeue redraws
+// it in priority order. Served by idx_work_queue_batch_seq.
+const clearBatchBufferSQL = `UPDATE work_queue SET batch_seq = NULL WHERE batch_seq IS NOT NULL`
 
 // dequeueBatchedClaimSQL claims the eligible buffered row with the lowest
 // batch_seq and clears its batch_seq in the same atomic statement, so a claimed
@@ -554,6 +573,7 @@ const dequeueBatchedClaimSQL = `UPDATE work_queue
              prev_status = status,
              claimed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
              adopted_at = NULL,
+             webhook_mid_claim = 0,
              batch_seq = NULL
          WHERE id = (
              SELECT id
@@ -1404,9 +1424,22 @@ func (q *DBQueue) failOnce(ctx context.Context, id int64, cause error) (WorkItem
 	if cause != nil {
 		lastError = cause.Error()
 	}
+	// The tier is set in the same statement as the status (#1810). A failed
+	// upgrade trip stays with the upgrade trips and a parked word recheck keeps
+	// its own priority: both rows already have a lyric. A webhook that arrived
+	// while the row was being processed is a request this attempt did not answer,
+	// so its priority stays for the next one, and only that one. Migration 076
+	// applies the tier rule to the rows that were already failed.
 	row := tx.QueryRowContext(ctx,
 		`UPDATE work_queue
          SET status = 'failed',
+             priority = CASE
+                 WHEN COALESCE(word_timing_state, '') = 'queued' THEN priority
+                 WHEN webhook_mid_claim = 1 THEN priority
+                 WHEN upgrade_queued = 1 THEN ?
+                 WHEN ? <= ? THEN ?
+                 ELSE ?
+             END,
              attempts = ?,
              next_attempt_at = ?,
              failure_class = ?,
@@ -1414,6 +1447,7 @@ func (q *DBQueue) failOnce(ctx context.Context, id int64, cause error) (WorkItem
          WHERE id = ?
            AND status = 'processing'
          RETURNING `+workQueueColumns,
+		PriorityUpgrade, nextAttempts, RetryTierLimit, PriorityRetry, PriorityUpgrade,
 		nextAttempts,
 		nextAttemptAt,
 		storedClass(lastError, FailureClassOf(cause)),
@@ -1974,9 +2008,14 @@ func (q *DBQueue) List(ctx context.Context, filter ListFilter) (items []WorkItem
 
 // Retry resets a failed work item back to pending so the worker picks it up on
 // the next dequeue. attempts is reset to zero, last_error is cleared, and
-// next_attempt_at is set to now. Retry returns ErrNotRetryable when the row's
-// current status is not "failed", which avoids racing the worker on
-// processing rows or undoing a successful completion.
+// next_attempt_at is set to now. The row is raised to PriorityScan: an operator
+// asked for it, so it does not wait in a background tier (#1810). A row a webhook
+// has already raised to PriorityWebhook stays there. The lookahead
+// buffer is cleared, as a webhook enqueue clears it, so the next Dequeue redraws
+// by priority and the row is drawn with the scan work, behind webhook rows and
+// ahead of error retries, upgrade trips and misses. Retry returns
+// ErrNotRetryable when the row's current status is not "failed", which avoids
+// racing the worker on processing rows or undoing a successful completion.
 func (q *DBQueue) Retry(ctx context.Context, id int64) (WorkItem, error) {
 	now := formatTime(q.now())
 	tx, err := q.db.BeginTx(ctx, nil)
@@ -1988,6 +2027,7 @@ func (q *DBQueue) Retry(ctx context.Context, id int64) (WorkItem, error) {
 	row := tx.QueryRowContext(ctx,
 		`UPDATE work_queue
          SET status = 'pending',
+             priority = max(priority, ?),
              attempts = 0,
              next_attempt_at = ?,
              last_error = '',
@@ -1995,6 +2035,7 @@ func (q *DBQueue) Retry(ctx context.Context, id int64) (WorkItem, error) {
          WHERE id = ?
            AND status = 'failed'
          RETURNING `+workQueueColumns,
+		PriorityScan,
 		now,
 		id,
 	)
@@ -2016,6 +2057,9 @@ func (q *DBQueue) Retry(ctx context.Context, id int64) (WorkItem, error) {
 	}
 	if err != nil {
 		return WorkItem{}, fmt.Errorf("queue: retry: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, clearBatchBufferSQL); err != nil {
+		return WorkItem{}, fmt.Errorf("queue: retry clear batch buffer: %w", err)
 	}
 	// Reset every linked scan_results row so `scan results` reflects the
 	// retried state. Reset both 'processing' rows and the 'failed' rows that
@@ -4203,12 +4247,15 @@ func reopenCategoricalForScan(ctx context.Context, tx *sql.Tx, inputs models.Inp
 // recheck that finds no words settles it back to 'done' with the wrong-identity
 // .lrc still in place. Its priority goes back to PriorityScan: the flip's
 // PriorityMiss marks a parked recheck, not a miss, and would park the refetch
-// behind all fresh work.
+// behind all fresh work. A PriorityRetry or PriorityUpgrade left on a 'done' row
+// by failures before it completed, or by a settled upgrade trip, goes back to
+// PriorityScan too: a reopen is a corrected refetch, not a retry or a trip
+// (#1810).
 func ReopenDoneRowTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx,
 		`UPDATE work_queue
          SET status = 'pending',
-             priority = CASE WHEN status = 'deferred' THEN ? ELSE priority END,
+             priority = CASE WHEN status = 'deferred' OR priority IN (?, ?) THEN ? ELSE priority END,
              attempts = 0,
              next_attempt_at = ?,
              last_error = '',
@@ -4226,7 +4273,7 @@ func ReopenDoneRowTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (
              `+ClearWordRecheckQueued+`
          WHERE id = ? AND (status = 'done' OR (status = 'deferred' AND word_timing_state = 'queued'))
            AND manual_instrumental_at IS NULL`,
-		PriorityScan, formatTime(now), id,
+		PriorityRetry, PriorityUpgrade, PriorityScan, formatTime(now), id,
 	)
 	if err != nil {
 		return false, fmt.Errorf("queue: reopen done row %d: %w", id, err)

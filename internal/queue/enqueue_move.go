@@ -196,6 +196,7 @@ const (
              status = 'pending', attempts = 0, next_attempt_at = ?,
              completed_at = NULL, last_error = '',
              outcome_type = NULL, outcome_detail = NULL, timing_outcome = NULL,
+             ` + ClearFailureTier + `,
              ` + ClearWordRecheckQueued + `
          WHERE id = ? AND source_path = ? AND status = 'done' AND last_error = ?
            AND source_gone_at IS NULL` + notHandProtected

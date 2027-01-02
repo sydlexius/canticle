@@ -1778,7 +1778,9 @@ func relinkOne(ctx context.Context, tx *sql.Tx, c *candidate, target presentRowD
 	// completed row is never resurrected. outcome_type cannot tell the two apart:
 	// a reset row prune retires may still carry a stale one.
 	//
-	// priority is deliberately NOT reset here. A row retired while 'deferred'
+	// A retry or upgrade tier left by earlier failures IS reset
+	// (queue.ClearFailureTier, #1810): the file at its new path is unfetched
+	// work. A miss priority is deliberately NOT reset. A row retired while 'deferred'
 	// carries priority=-100 from that miss, and resurrecting it to 'pending'
 	// without touching priority reproduces the pending+(-100)+miss_count>0 shape
 	// migration 030 (internal/db/migrations/030_work_queue_prev_status.sql)
@@ -2661,6 +2663,7 @@ const (
                      status = 'pending', attempts = 0, next_attempt_at = ?,
                      completed_at = NULL, last_error = '',
                      outcome_type = NULL, outcome_detail = NULL, timing_outcome = NULL,
+                     ` + queue.ClearFailureTier + `,
                      ` + queue.ClearWordRecheckQueued + `
                  WHERE id = ? AND status != 'processing' AND output_paths IS ?
                    AND source_gone_at IS NULL
