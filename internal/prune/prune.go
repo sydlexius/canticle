@@ -1853,7 +1853,7 @@ func relinkOne(ctx context.Context, tx *sql.Tx, c *candidate, target presentRowD
 				target.filePath, target.outdir, target.filename, string(outputPathsJSON), resurrectNow, w.id, w.rawOutputPaths)
 			if err == nil && rowsAffected(res) == 0 {
 				res, err = tx.ExecContext(ctx, relinkPathSQL+relinkHeldOnly,
-					target.filePath, target.outdir, target.filename, string(outputPathsJSON), w.id, w.rawOutputPaths)
+					target.filePath, target.outdir, target.filename, string(outputPathsJSON), resurrectNow, w.id, w.rawOutputPaths)
 				if err == nil && rowsAffected(res) > 0 {
 					decision.editHeld++
 				} else if err == nil {
@@ -1866,7 +1866,7 @@ func relinkOne(ctx context.Context, tx *sql.Tx, c *candidate, target presentRowD
 			}
 		} else {
 			res, err = tx.ExecContext(ctx, relinkPathSQL,
-				target.filePath, target.outdir, target.filename, string(outputPathsJSON), w.id, w.rawOutputPaths)
+				target.filePath, target.outdir, target.filename, string(outputPathsJSON), resurrectNow, w.id, w.rawOutputPaths)
 		}
 		if err != nil {
 			return relinkDecision{}, fmt.Errorf("prune: relink work_queue %d: %w", w.id, err)
@@ -2167,7 +2167,7 @@ func (idx *presentIndex) libraryIDForPath(ctx context.Context, path string) (*in
 		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("prune: library for path %q: %w", path, err)
+		return nil, fmt.Errorf("prune: library root lookup: %w", err)
 	}
 	return bestID, nil
 }
@@ -2724,10 +2724,15 @@ const (
                    AND source_gone_at IS NULL
                    ` + queue.NotHandProtected
 	// relinkPathSQL moves only the path columns: an ordinary relink, and (with
+	// relinkPathSQL moves only the path columns: an ordinary relink, and (with
 	// relinkHeldOnly appended) a hand-edited or manually marked row a resurrect skipped (#1228, #1405).
 	// A gone sighting speaks for the old path; only a retired row keeps its mark.
+	// When the mark is cleared (last_error is not the sentinel), next_attempt_at
+	// is reset to now: a failed row marked by FailGoneSource carries a 24h wait
+	// that a relink must not leave intact (Copilot #1816).
 	relinkPathSQL = `UPDATE work_queue SET source_path = ?, outdir = ?, filename = ?, output_paths = ?,
-                     source_gone_at = CASE WHEN last_error = '` + queue.UnresolvableGoneError + `' THEN source_gone_at END
+                     source_gone_at = CASE WHEN last_error = '` + queue.UnresolvableGoneError + `' THEN source_gone_at END,
+                     next_attempt_at = CASE WHEN last_error = '` + queue.UnresolvableGoneError + `' THEN next_attempt_at ELSE ? END
                  WHERE id = ? AND status != 'processing' AND output_paths IS ?`
 	// relinkUnretirePathSQL is the path-only relink of a row the worker retired
 	// (#1597): its file turned up, so the retirement's premise is false. The
