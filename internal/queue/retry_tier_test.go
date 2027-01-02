@@ -232,6 +232,58 @@ func TestEnqueueClaimedRetryKeepsTier(t *testing.T) {
 	}
 }
 
+// A webhook that arrives while a row is being processed keeps its priority
+// through that attempt's failure, and only that one, on each claim path.
+func TestFailKeepsWebhookReceivedMidClaim(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		random  bool
+		batch   int
+		set     string
+		enqueue int
+		want    []int
+	}{
+		{"deterministic", false, 0, "", PriorityWebhook, []int{PriorityWebhook, PriorityRetry}},
+		{"randomized", true, 0, "", PriorityWebhook, []int{PriorityWebhook, PriorityRetry}},
+		{"batched", true, 5, "", PriorityWebhook, []int{PriorityWebhook, PriorityRetry}},
+		{"already a webhook", true, 5, "priority = 10", PriorityWebhook, []int{PriorityWebhook, PriorityRetry}},
+		{"upgrade trip", true, 5, "priority = -50, upgrade_queued = 1", PriorityWebhook, []int{PriorityWebhook, PriorityUpgrade}},
+		{"scan", true, 5, "", PriorityScan, []int{PriorityRetry, PriorityRetry}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, dbh := tierQueue(t)
+			q.SetRandomized(tc.random)
+			q.SetBatchSize(tc.batch)
+			now := time.Now().UTC().Add(time.Hour)
+			q.now = func() time.Time { return now }
+			tierRow(t, q, dbh, "r", tc.set)
+			now = now.Add(time.Second)
+			var got []int
+			for i := range 2 {
+				item, err := q.Dequeue(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					if _, err := q.Enqueue(ctx, tierInputs("r"), tc.enqueue); err != nil {
+						t.Fatal(err)
+					}
+				}
+				item, err = q.Fail(ctx, item.ID, errors.New("boom"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, item.Priority)
+				now = now.Add(q.maxBackoff)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("priorities after each failure = %v; want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // In deterministic order an old row that fails every time it comes due takes
 // turns with newer trips instead of starving them; fresh work stays first in,
 // first out whatever its due time.

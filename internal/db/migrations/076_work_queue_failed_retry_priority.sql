@@ -15,10 +15,15 @@ SET priority = CASE
     END
 WHERE status = 'failed' AND priority < 10;
 -- +goose StatementEnd
+-- +goose StatementBegin
+-- Set when a webhook asks for a row that is being processed, cleared by the next
+-- claim: if the fetch in hand fails, the webhook's priority outlives it.
+ALTER TABLE work_queue ADD COLUMN webhook_mid_claim INTEGER NOT NULL DEFAULT 0;
+-- +goose StatementEnd
 
 -- +goose Down
 -- +goose StatementBegin
--- Nothing to restore: the previous priorities are not recorded, and an older
--- build orders these values like any other priority.
-SELECT 1;
+-- The previous priorities are not recorded, and an older build orders these
+-- values like any other priority, so only the column goes.
+ALTER TABLE work_queue DROP COLUMN webhook_mid_claim;
 -- +goose StatementEnd

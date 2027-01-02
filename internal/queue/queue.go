@@ -412,6 +412,11 @@ func (q *DBQueue) Enqueue(ctx context.Context, inputs models.Inputs, priority in
                  WHEN work_queue.status = 'processing' AND work_queue.prev_status IN ('failed', 'deferred') THEN work_queue.priority
                  ELSE max(work_queue.priority, excluded.priority)
              END,
+             -- The fetch in hand may fail; failOnce then keeps this priority (#1810).
+             webhook_mid_claim = CASE
+                 WHEN work_queue.status = 'processing' AND excluded.priority >= 10 THEN 1
+                 ELSE work_queue.webhook_mid_claim
+             END,
              status = CASE
                  -- 'unavailable' is terminal like 'done' (#477): a collision must not
                  -- reset it to 'pending'. This CASE keeps it at every priority.
@@ -513,6 +518,7 @@ const dequeueRandomizedSQL = `UPDATE work_queue
              prev_status = status,
              claimed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
              adopted_at = NULL,
+             webhook_mid_claim = 0,
              batch_seq = NULL
          WHERE id = (
              SELECT id
@@ -535,6 +541,7 @@ const dequeueDeterministicSQL = `UPDATE work_queue
              prev_status = status,
              claimed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
              adopted_at = NULL,
+             webhook_mid_claim = 0,
              batch_seq = NULL
          WHERE id = (
              SELECT id
@@ -566,6 +573,7 @@ const dequeueBatchedClaimSQL = `UPDATE work_queue
              prev_status = status,
              claimed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
              adopted_at = NULL,
+             webhook_mid_claim = 0,
              batch_seq = NULL
          WHERE id = (
              SELECT id
@@ -1418,13 +1426,16 @@ func (q *DBQueue) failOnce(ctx context.Context, id int64, cause error) (WorkItem
 	}
 	// The tier is set in the same statement as the status (#1810). A failed
 	// upgrade trip stays with the upgrade trips and a parked word recheck keeps
-	// its own priority: both rows already have a lyric. Migration 076 applies
-	// this same CASE to the rows that were already failed.
+	// its own priority: both rows already have a lyric. A webhook that arrived
+	// while the row was being processed is a request this attempt did not answer,
+	// so its priority stays for the next one, and only that one. Migration 076
+	// applies the tier rule to the rows that were already failed.
 	row := tx.QueryRowContext(ctx,
 		`UPDATE work_queue
          SET status = 'failed',
              priority = CASE
                  WHEN COALESCE(word_timing_state, '') = 'queued' THEN priority
+                 WHEN webhook_mid_claim = 1 THEN priority
                  WHEN upgrade_queued = 1 THEN ?
                  WHEN ? <= ? THEN ?
                  ELSE ?
