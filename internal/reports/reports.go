@@ -826,7 +826,7 @@ type FailureGroup struct {
 // intentionally exercise that case, so the guard only fires when BOTH the
 // counter and the error text are absent) --
 //   - queue.Fail ALWAYS increments attempts to >=1 before writing 'failed'
-//     (failOnce: nextAttempts := attempts + 1). A 'failed' row with attempts=0
+//     (failTx: nextAttempts := attempts + 1). A 'failed' row with attempts=0
 //     was never failed by a real fetch attempt -- migration 012 already treated
 //     this exact shape as a reclassification signal for the same reason.
 //   - queue.Defer ALWAYS increments miss_count to >=1 before writing 'deferred'.

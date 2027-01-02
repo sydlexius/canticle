@@ -2,7 +2,7 @@
 -- +goose StatementBegin
 -- Error-retry priority tier (#1810). Fail now places a failed row in a tier of
 -- its own; this moves the rows that were already failed to where that rule puts
--- them. Keep the CASE in step with queue.failOnce: -25 is PriorityRetry, -50 is
+-- them. Keep the CASE in step with queue.failTx: -25 is PriorityRetry, -50 is
 -- PriorityUpgrade, 3 is RetryTierLimit. Rows at 10 (PriorityWebhook) or above are
 -- left alone: a webhook may have asked for the row again since it failed, and its
 -- next failure puts it in the retry tier.

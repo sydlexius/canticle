@@ -1280,7 +1280,26 @@ func (p *Pruner) classify(ctx context.Context, idx *presentIndex, policy Policy,
 		}
 		return classified{outcome: outcomeRetain, retained: RetainedRow{SourcePath: src, Reason: "gone inside a surviving directory with no same-name file with another extension indexed beside it; the periodic sweep neither deletes it nor searches the library by MBID/ISRC (`scan reconcile-paths` does)", MBID: c.mbid, ISRC: c.isrc}}, nil
 	}
-	pool, err := idx.pool(ctx, c.libraryID)
+	// H1 (#1720): when the candidate's own libraryID is nil (its scan_results
+	// were dropped by gone-source retirement), derive the scope from the
+	// source path so the exact-tier pool cannot search other libraries. GATE 3
+	// above already guards the heuristic tier; this is the exact-tier mirror.
+	exactLibID := c.libraryID
+	if exactLibID == nil {
+		derived, err := idx.libraryIDForPath(ctx, src)
+		if err != nil {
+			return classified{}, err
+		}
+		// Defense in depth: reconcile already skips sources under no available
+		// root before classify, so derived is nil only when the root's library
+		// row spells the path differently (symlink, case). Retain rather than
+		// fall back to the unscoped global pool.
+		if derived == nil {
+			return classified{outcome: outcomeRetain, retained: RetainedRow{SourcePath: src, Reason: "identity present, and no available library root contains the source; never matched across libraries by MBID/ISRC", MBID: c.mbid, ISRC: c.isrc}}, nil
+		}
+		exactLibID = derived
+	}
+	pool, err := idx.pool(ctx, exactLibID)
 	if err != nil {
 		return classified{}, err
 	}
@@ -1294,7 +1313,7 @@ func (p *Pruner) classify(ctx context.Context, idx *presentIndex, policy Policy,
 	}
 	switch verdict {
 	case identity.VerdictUnique:
-		detail := idx.detail(c.libraryID, ref)
+		detail := idx.detail(exactLibID, ref)
 		rr := RelinkedRow{OldPath: src, NewPath: ref, ScanResultIDs: c.scanResultIDs, MBID: c.mbid, ISRC: c.isrc}
 		for _, w := range c.workItems {
 			rr.WorkItemIDs = append(rr.WorkItemIDs, w.id)
@@ -2117,6 +2136,38 @@ func (idx *presentIndex) pool(ctx context.Context, libraryID *int64) ([]identity
 	return pool, nil
 }
 
+// libraryIDForPath returns the ID of the available library whose root contains
+// path, or nil when no available root does. The longest matching root wins, so
+// a nested library root scopes tighter than its parent. Used by the exact tier
+// when a candidate's own libraryID is nil (#1720 H1): the queue's gone-source
+// retirement drops the scan_results row that carried library_id, and without
+// this derivation idx.pool would omit its library filter and match across
+// EVERY library, so a sweep could relink the row by ISRC/MBID into another
+// library and the worker would overwrite that library's .lrc.
+func (idx *presentIndex) libraryIDForPath(ctx context.Context, path string) (*int64, error) {
+	bestLen := -1
+	var bestID *int64
+	if err := queryRows(ctx, idx.db, `SELECT id, path FROM libraries WHERE path != ''`, nil, func(rows *sql.Rows) error {
+		var id int64
+		var root string
+		if err := rows.Scan(&id, &root); err != nil {
+			return err
+		}
+		if !underAvailableRoot(root, idx.roots) {
+			return nil // root is offline; cannot scope to it
+		}
+		if (path == root || pathutil.WithinRoot(root, path)) && len(root) > bestLen {
+			bestLen = len(root)
+			idCopy := id
+			bestID = &idCopy
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("prune: library for path %q: %w", path, err)
+	}
+	return bestID, nil
+}
+
 // poolHeuristic returns EVERY present file in the scope as a name-scored
 // candidate, for the heuristic tier (#740). Built and cached separately from
 // pool(), and LAZILY -- a sweep with no identity-less gone candidate never calls
@@ -2670,7 +2721,9 @@ const (
                    ` + queue.NotHandProtected
 	// relinkPathSQL moves only the path columns: an ordinary relink, and (with
 	// relinkHeldOnly appended) a hand-edited or manually marked row a resurrect skipped (#1228, #1405).
-	relinkPathSQL = `UPDATE work_queue SET source_path = ?, outdir = ?, filename = ?, output_paths = ?
+	// A gone sighting speaks for the old path; only a retired row keeps its mark.
+	relinkPathSQL = `UPDATE work_queue SET source_path = ?, outdir = ?, filename = ?, output_paths = ?,
+                     source_gone_at = CASE WHEN last_error = '` + queue.UnresolvableGoneError + `' THEN source_gone_at END
                  WHERE id = ? AND status != 'processing' AND output_paths IS ?`
 	// relinkUnretirePathSQL is the path-only relink of a row the worker retired
 	// (#1597): its file turned up, so the retirement's premise is false. The

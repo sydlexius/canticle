@@ -101,6 +101,13 @@ func (w *Worker) titleRuleGate(ctx context.Context, item queue.WorkItem, track m
 	w.lastItemContactedProvider = false
 	var preOK bool
 	if item, preOK = w.preflightOutputs(ctx, item); !preOK {
+		// M1: a gone source retires through the two-sighting path like any
+		// other claim; failing directly would feed the backoff forever (#1720).
+		if w.healer != nil {
+			if handled, err := w.settleGone(ctx, item); handled {
+				return true, err
+			}
+		}
 		return true, w.fail(ctx, item, fmt.Errorf("worker: item %d output: %w", item.ID, lyrics.ErrOutputDirMissing))
 	}
 	return true, w.completeTitleInstrumental(ctx, item, track, guarded)

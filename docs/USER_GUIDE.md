@@ -15,6 +15,8 @@ Webhook events are enqueued at high priority. If a webhook arrives for an artist
 
 The queue is worked in tiers: webhook work first, then scan and watcher work, then error retries, then upgrade re-fetches, then deferred misses. A failed item's first 3 retries run in the error-retry tier; after that it shares the upgrade tier, so an item that keeps failing cannot run back to back. A scan of a failed item leaves its tier alone, while a webhook or a manual `queue retry` moves it ahead. A manual retry never lowers an item a webhook has already raised.
 
+A failed item whose source file and output folder are both gone from an online library is looked at once more a day later and then retired, without a provider request. If a scan or webhook sees the track again, at the same path or a new one, an item that never got a lyric is queued again, unless the cache already answers that file. A path reconcile can relink such an item by ISRC or MBID only within the library that contains its recorded source path; a row whose source sits under no available library root is retained rather than matched across libraries.
+
 ### Lidarr rename hook
 
 A lyric sidecar is orphaned when Lidarr renames a track file but leaves the

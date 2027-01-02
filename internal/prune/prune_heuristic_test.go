@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sydlexius/canticle/internal/dbtest"
+	"github.com/sydlexius/canticle/internal/library"
 	"github.com/sydlexius/canticle/internal/models"
 	"github.com/sydlexius/canticle/internal/queue"
 )
@@ -1092,5 +1094,100 @@ func TestSweep_ResurrectionClearsStaleOutcomeMetadata(t *testing.T) {
 	if postCount != 0 {
 		t.Errorf("instrumental count = %d, want 0 -- a row awaiting re-fetch in 'pending' must not "+
 			"still be counted as a settled instrumental", postCount)
+	}
+}
+
+// H1 (#1720 round 2): a work_queue-only candidate whose scan_results were
+// dropped by gone-source retirement has libraryID=nil. The exact tier must
+// derive the library scope from source_path so idx.pool cannot match across
+// libraries. Deleting the derivation (mN) must fail this test.
+func TestSweep_ExactTierDerivesLibraryScopeFromSourcePath(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	rootA := filepath.Join(dir, "libA")
+	rootB := filepath.Join(dir, "libB")
+	for _, r := range []string{rootA, rootB} {
+		if err := os.MkdirAll(r, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		// dirPopulated requires at least one entry.
+		if err := os.WriteFile(filepath.Join(r, ".keep"), nil, 0o600); err != nil {
+			t.Fatalf("write keep: %v", err)
+		}
+	}
+	sqlDB, err := dbtest.OpenAt(ctx, t, filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	libA, err := library.New(sqlDB).Add(ctx, rootA, "libA", models.LibrarySettings{})
+	if err != nil {
+		t.Fatalf("add libA: %v", err)
+	}
+	libB, err := library.New(sqlDB).Add(ctx, rootB, "libB", models.LibrarySettings{})
+	if err != nil {
+		t.Fatalf("add libB: %v", err)
+	}
+
+	// A work_queue-only row (no scan_results) under rootA, source gone, with
+	// ISRC on work_queue (copied by dropGoneScanResultsTx before the delete).
+	goneA := filepath.Join(rootA, "Artist", "Album", "01.flac")
+	if err := os.MkdirAll(filepath.Dir(goneA), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(goneA, []byte("audio"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	q := queue.NewDBQueue(sqlDB)
+	q.SetRandomized(false)
+	item, err := q.Enqueue(ctx, models.Inputs{
+		Track:       models.Track{ArtistName: "Artist", TrackName: "Song"},
+		SourcePath:  goneA,
+		OutputPaths: []models.OutputPath{{Outdir: filepath.Dir(goneA), Filename: "01.flac"}},
+	}, queue.PriorityScan)
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `UPDATE work_queue SET status = 'failed', isrc = 'X1' WHERE id = ?`, item.ID); err != nil {
+		t.Fatalf("set failed+isrc: %v", err)
+	}
+	if err := os.Remove(goneA); err != nil {
+		t.Fatalf("remove source: %v", err)
+	}
+
+	// A present file in library B with the SAME ISRC -- the cross-library trap.
+	presentB := filepath.Join(rootB, "Artist", "Album", "01.flac")
+	if err := os.MkdirAll(filepath.Dir(presentB), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(presentB, []byte("audio"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO scan_results (library_id, file_path, artist, title, status, outdir, filename, isrc)
+		VALUES (?, ?, 'Artist', 'Song', 'done', ?, '01.flac', 'X1')`, libB.ID, presentB, filepath.Dir(presentB)); err != nil {
+		t.Fatalf("seed present B: %v", err)
+	}
+
+	// A present file in library A with the same ISRC -- the legitimate target.
+	presentA := filepath.Join(rootA, "Artist", "Moved", "01.flac")
+	if err := os.MkdirAll(filepath.Dir(presentA), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(presentA, []byte("audio"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `INSERT INTO scan_results (library_id, file_path, artist, title, status, outdir, filename, isrc)
+		VALUES (?, ?, 'Artist', 'Song', 'done', ?, '01.flac', 'X1')`, libA.ID, presentA, filepath.Dir(presentA)); err != nil {
+		t.Fatalf("seed present A: %v", err)
+	}
+
+	res := sweepExact(t, ctx, sqlDB)
+
+	// Must relink to the library-A file, NOT the library-B file.
+	if len(res.Relinked) != 1 {
+		t.Fatalf("Relinked = %d, want 1 (same-library relink must still fire)", len(res.Relinked))
+	}
+	if res.Relinked[0].NewPath != presentA {
+		t.Errorf("relinked to %q; want %q (library A). Cross-library relink to library B is the H1 bug.", res.Relinked[0].NewPath, presentA)
 	}
 }
